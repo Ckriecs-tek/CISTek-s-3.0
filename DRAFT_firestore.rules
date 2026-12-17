@@ -1,0 +1,391 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isSuperAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == 'ckriecss@gmail.com' ||
+        request.auth.token.email == 'ckriecs@gmail.com' ||
+        request.auth.token.email == 'refaccionaria.mara@gmail.com'
+      );
+    }
+
+    function isCompanyOwner(companyId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/companies/$(companyId))
+        && get(/databases/$(database)/documents/companies/$(companyId)).data.ownerUid == request.auth.uid;
+    }
+
+    function isCompanyMember(companyId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/companies/$(companyId)/members/$(request.auth.uid))
+        && get(/databases/$(database)/documents/companies/$(companyId)/members/$(request.auth.uid)).data.active == true;
+    }
+
+    function canAccessCompany(companyId) {
+      return isSuperAdmin() || isCompanyOwner(companyId) || isCompanyMember(companyId);
+    }
+
+    function isValidCompany(data) {
+      return data.keys().hasAll(['id', 'nombre', 'correo', 'vencimiento', 'status', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'nombre', 'correo', 'rfc', 'almacenaje', 'vencimiento', 'status', 'plan', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.nombre is string && data.nombre.size() >= 1 && data.nombre.size() <= 120
+        && data.correo is string && data.correo.size() >= 3 && data.correo.size() <= 160
+        && (!('rfc' in data) || (data.rfc is string && data.rfc.size() <= 32))
+        && (!('almacenaje' in data) || data.almacenaje is number)
+        && data.vencimiento is string && data.vencimiento.size() == 10 && data.vencimiento.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.status in ['activo', 'inactivo']
+        && (!('plan' in data) || (data.plan is string && data.plan.size() <= 60))
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data, companyId) {
+      return data.keys().hasAll(['uid', 'companyId', 'username', 'email', 'role', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'companyId', 'username', 'email', 'role', 'active', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.companyId == companyId
+        && data.username is string && data.username.size() >= 1 && data.username.size() <= 80
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.role in ['creador', 'admin', 'usuario/ventas', 'user']
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data, companyId) {
+      return data.keys().hasAll(['companyId', 'ownerUid', 'clientTxId', 'kind', 'total', 'registradoPor', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['companyId', 'ownerUid', 'clientTxId', 'kind', 'folio', 'cliente', 'metodoPago', 'total', 'concepto', 'registradoPor', 'status', 'createdAt', 'updatedAt'])
+        && data.companyId == companyId
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && isValidId(data.clientTxId)
+        && data.kind in ['sale', 'cash', 'payment', 'purchase', 'quote', 'alert', 'note', 'calendar', 'chat']
+        && (!('folio' in data) || (data.folio is string && data.folio.size() <= 64))
+        && (!('cliente' in data) || (data.cliente is string && data.cliente.size() <= 140))
+        && (!('metodoPago' in data) || (data.metodoPago is string && data.metodoPago.size() <= 40))
+        && data.total is number
+        && (!('concepto' in data) || (data.concepto is string && data.concepto.size() <= 240))
+        && data.registradoPor is string && data.registradoPor.size() >= 1 && data.registradoPor.size() <= 80
+        && data.status in ['synced', 'pending']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCatalogItem(data, companyId) {
+      return data.keys().hasAll(['companyId', 'ownerUid', 'codigo', 'descripcion', 'precio1', 'stock', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['companyId', 'ownerUid', 'codigo', 'descripcion', 'departamento', 'categoria', 'precio1', 'stock', 'createdAt', 'updatedAt'])
+        && data.companyId == companyId
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.codigo is string && data.codigo.size() >= 1 && data.codigo.size() <= 80
+        && data.descripcion is string && data.descripcion.size() >= 1 && data.descripcion.size() <= 200
+        && (!('departamento' in data) || (data.departamento is string && data.departamento.size() <= 80))
+        && (!('categoria' in data) || (data.categoria is string && data.categoria.size() <= 80))
+        && data.precio1 is number
+        && data.stock is number
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBackupMeta(data, companyId) {
+      return data.keys().hasAll([
+          'companyId', 'ownerUid', 'revision', 'snapshotId', 'hostName',
+          'appVersion', 'sectionCount', 'totalRecords', 'sectionIds',
+          'uploadedBy', 'uploadedByEmail', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'companyId', 'ownerUid', 'revision', 'snapshotId', 'hostName',
+          'appVersion', 'sectionCount', 'totalRecords', 'sectionIds',
+          'uploadedBy', 'uploadedByEmail', 'createdAt', 'updatedAt'
+        ])
+        && data.companyId == companyId
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.revision is int && data.revision >= 1
+        && data.snapshotId is string && data.snapshotId.size() >= 1 && data.snapshotId.size() <= 80 && data.snapshotId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.hostName is string && data.hostName.size() <= 120
+        && data.appVersion is string && data.appVersion.size() <= 32
+        && data.sectionCount is int && data.sectionCount >= 0 && data.sectionCount <= 120
+        && data.totalRecords is int && data.totalRecords >= 0
+        && data.sectionIds is list && data.sectionIds.size() <= 120
+        && (data.sectionIds.size() == 0 || (data.sectionIds[0] is string && data.sectionIds[0].size() <= 128))
+        && data.uploadedBy is string && data.uploadedBy.size() >= 1 && data.uploadedBy.size() <= 80
+        && data.uploadedByEmail is string && data.uploadedByEmail.size() >= 3 && data.uploadedByEmail.size() <= 160
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBackupSection(data, companyId, sectionId) {
+      return data.keys().hasAll([
+          'companyId', 'ownerUid', 'sectionId', 'sectionKey', 'kind',
+          'partIndex', 'totalParts', 'snapshotId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'companyId', 'ownerUid', 'sectionId', 'sectionKey', 'kind',
+          'partIndex', 'totalParts', 'snapshotId', 'items', 'payload', 'createdAt', 'updatedAt'
+        ])
+        && data.companyId == companyId
+        && data.sectionId == sectionId
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.sectionKey is string && data.sectionKey.size() >= 1 && data.sectionKey.size() <= 80
+        && data.kind in ['array', 'object']
+        && data.partIndex is int && data.partIndex >= 0 && data.partIndex < 50
+        && data.totalParts is int && data.totalParts >= 1 && data.totalParts <= 50 && data.partIndex < data.totalParts
+        && data.snapshotId is string && data.snapshotId.size() >= 1 && data.snapshotId.size() <= 80 && data.snapshotId.matches('^[a-zA-Z0-9_\\-]+$')
+        && (
+          (data.kind == 'array' && ('items' in data) && !('payload' in data) && data.items is list && data.items.size() <= 5000 && (data.items.size() == 0 || data.items[0] is map)) ||
+          (data.kind == 'object' && ('payload' in data) && !('items' in data) && data.payload is map)
+        )
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /test/connection {
+      allow get: if isSignedIn();
+      allow list, write: if false;
+    }
+
+    match /companies/{companyId} {
+      allow get: if isValidId(companyId) && (
+        isSuperAdmin() ||
+        existing().ownerUid == request.auth.uid ||
+        isCompanyMember(companyId)
+      );
+      allow list: if isSignedIn() && (isSuperAdmin() || existing().ownerUid == request.auth.uid);
+      allow create: if isValidId(companyId)
+        && isSignedIn()
+        && isValidCompany(incoming())
+        && incoming().id == companyId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isSuperAdmin() || incoming().status == 'activo');
+      allow update: if isValidId(companyId)
+        && isSignedIn()
+        && isValidCompany(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['nombre', 'rfc', 'correo', 'almacenaje', 'vencimiento', 'status', 'plan', 'updatedAt'])) ||
+          (existing().ownerUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['nombre', 'rfc', 'almacenaje', 'updatedAt']))
+        );
+      allow delete: if isValidId(companyId) && isSuperAdmin();
+
+      match /members/{memberId} {
+        allow get: if isValidId(companyId) && isValidId(memberId) && (
+          isSuperAdmin() ||
+          isCompanyOwner(companyId) ||
+          (isSignedIn() && request.auth.uid == memberId)
+        );
+        allow list: if isValidId(companyId) && isSignedIn() && (
+          isSuperAdmin() ||
+          existing().uid == request.auth.uid ||
+          isCompanyOwner(companyId)
+        );
+        allow create: if isValidId(companyId)
+          && isValidId(memberId)
+          && isSignedIn()
+          && isValidMember(incoming(), companyId)
+          && incoming().uid == memberId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            isSuperAdmin() ||
+            (isCompanyOwner(companyId) && incoming().role != 'creador') ||
+            (request.auth.uid == memberId && incoming().role == 'admin' && isCompanyOwner(companyId))
+          );
+        allow update: if isValidId(companyId)
+          && isValidId(memberId)
+          && isSignedIn()
+          && isValidMember(incoming(), companyId)
+          && incoming().uid == existing().uid
+          && incoming().companyId == existing().companyId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'email', 'role', 'active', 'updatedAt'])) ||
+            (isCompanyOwner(companyId) && incoming().role != 'creador' && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'email', 'role', 'active', 'updatedAt']))
+          );
+        allow delete: if isValidId(companyId) && isValidId(memberId) && (isSuperAdmin() || isCompanyOwner(companyId));
+      }
+
+      match /transactions/{txId} {
+        allow get: if isValidId(companyId) && isValidId(txId) && canAccessCompany(companyId);
+        allow list: if isValidId(companyId) && isSignedIn() && (
+          isSuperAdmin() ||
+          existing().ownerUid == request.auth.uid ||
+          isCompanyMember(companyId)
+        );
+        allow create: if isValidId(companyId)
+          && isValidId(txId)
+          && isSignedIn()
+          && isValidTransaction(incoming(), companyId)
+          && incoming().ownerUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && canAccessCompany(companyId);
+        allow update: if isValidId(companyId)
+          && isValidId(txId)
+          && isSignedIn()
+          && isValidTransaction(incoming(), companyId)
+          && incoming().companyId == existing().companyId
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().clientTxId == existing().clientTxId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && canAccessCompany(companyId)
+          && (
+            isSuperAdmin() ||
+            (existing().status == 'pending' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'folio', 'updatedAt']))
+          );
+        allow delete: if isValidId(companyId) && isValidId(txId) && isSuperAdmin();
+      }
+
+      match /catalog/{itemId} {
+        allow get: if isValidId(companyId) && isValidId(itemId) && canAccessCompany(companyId);
+        allow list: if isValidId(companyId) && isSignedIn() && (
+          isSuperAdmin() ||
+          existing().ownerUid == request.auth.uid ||
+          isCompanyMember(companyId)
+        );
+        allow create: if isValidId(companyId)
+          && isValidId(itemId)
+          && isSignedIn()
+          && isValidCatalogItem(incoming(), companyId)
+          && incoming().ownerUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && canAccessCompany(companyId);
+        allow update: if isValidId(companyId)
+          && isValidId(itemId)
+          && isSignedIn()
+          && isValidCatalogItem(incoming(), companyId)
+          && incoming().companyId == existing().companyId
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && canAccessCompany(companyId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['codigo', 'descripcion', 'departamento', 'categoria', 'precio1', 'stock', 'updatedAt']);
+        allow delete: if isValidId(companyId) && isValidId(itemId) && canAccessCompany(companyId);
+      }
+
+      match /backupMeta/{metaId} {
+        allow get: if isSignedIn() && isValidId(companyId) && metaId == 'latest' && (
+          isSuperAdmin() || isCompanyOwner(companyId)
+        );
+        allow list: if false;
+        allow create: if isSignedIn()
+          && isValidId(companyId)
+          && metaId == 'latest'
+          && isValidBackupMeta(incoming(), companyId)
+          && incoming().ownerUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isSuperAdmin() || isCompanyOwner(companyId));
+        allow update: if isSignedIn()
+          && isValidId(companyId)
+          && metaId == 'latest'
+          && isValidBackupMeta(incoming(), companyId)
+          && incoming().companyId == existing().companyId
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'revision', 'snapshotId', 'hostName', 'appVersion',
+            'sectionCount', 'totalRecords', 'sectionIds',
+            'uploadedBy', 'uploadedByEmail', 'updatedAt'
+          ])
+          && (isSuperAdmin() || isCompanyOwner(companyId));
+        allow delete: if isSignedIn() && isValidId(companyId) && metaId == 'latest' && (
+          isSuperAdmin() || isCompanyOwner(companyId)
+        );
+      }
+
+      match /backupSections/{sectionId} {
+        allow get: if isSignedIn() && isValidId(companyId) && isValidId(sectionId) && (
+          isSuperAdmin() || isCompanyOwner(companyId)
+        );
+        allow list: if isSignedIn() && isValidId(companyId) && (
+          isSuperAdmin() ||
+          existing().ownerUid == request.auth.uid ||
+          isCompanyOwner(companyId)
+        );
+        allow create: if isSignedIn()
+          && isValidId(companyId)
+          && isValidId(sectionId)
+          && isValidBackupSection(incoming(), companyId, sectionId)
+          && incoming().ownerUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isSuperAdmin() || isCompanyOwner(companyId));
+        allow update: if isSignedIn()
+          && isValidId(companyId)
+          && isValidId(sectionId)
+          && isValidBackupSection(incoming(), companyId, sectionId)
+          && incoming().companyId == existing().companyId
+          && incoming().sectionId == existing().sectionId
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'sectionKey', 'kind', 'partIndex', 'totalParts',
+            'snapshotId', 'items', 'payload', 'updatedAt'
+          ])
+          && (isSuperAdmin() || isCompanyOwner(companyId));
+        allow delete: if isSignedIn() && isValidId(companyId) && isValidId(sectionId) && (
+          isSuperAdmin() || isCompanyOwner(companyId)
+        );
+      }
+    }
+
+    match /users/{userId}/transactions/{txId} {
+      allow get: if isValidId(userId) && isValidId(txId) && isSignedIn() && (
+        request.auth.uid == userId || isSuperAdmin()
+      );
+      allow list: if isValidId(userId) && isSignedIn() && (
+        request.auth.uid == userId || isSuperAdmin()
+      );
+      allow create: if isValidId(userId)
+        && isValidId(txId)
+        && isSignedIn()
+        && request.auth.uid == userId
+        && isValidTransaction(incoming(), incoming().companyId)
+        && isValidId(incoming().companyId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isValidId(txId)
+        && isSignedIn()
+        && isValidTransaction(incoming(), existing().companyId)
+        && incoming().companyId == existing().companyId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().clientTxId == existing().clientTxId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'folio', 'updatedAt']);
+      allow delete: if isValidId(userId) && isValidId(txId) && isSuperAdmin();
+    }
+  }
+}

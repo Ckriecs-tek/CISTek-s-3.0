@@ -116,7 +116,7 @@ export async function syncSubscriptionToCloud(company: PublicCompany): Promise<v
 export interface CloudTxInput {
   companyId: string;
   clientTxId: string;
-  kind: 'sale' | 'cash' | 'payment' | 'purchase' | 'quote' | 'alert';
+  kind: 'sale' | 'cash' | 'payment' | 'purchase' | 'quote' | 'alert' | 'note' | 'calendar' | 'chat';
   folio?: string;
   cliente?: string;
   metodoPago?: string;

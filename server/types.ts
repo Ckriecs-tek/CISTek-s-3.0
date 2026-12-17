@@ -79,9 +79,12 @@ export interface UserPreferences {
 
 export interface PostItNote {
   id: string;
+  clientTxId?: string;
   asunto: string;
   info: string;
   fecha: string;
+  creado_por?: string;
+  origen_ia?: boolean;
 }
 
 export interface UserRecord {
@@ -143,6 +146,8 @@ export interface AlertItem {
   adjunto?: string;
   hora: string;
   fecha_creacion: string;
+  fecha_limite?: string;
+  origen_ia?: boolean;
   aceptado_por: string | null;
   hora_aceptado?: string;
   fecha_aceptado?: string;
@@ -160,8 +165,19 @@ export interface CustomAlertButton {
   sonido?: string;
 }
 
+export interface ChatAiActionSummary {
+  id: string;
+  kind: 'task' | 'postit' | 'calendar' | 'gym_routine' | 'gym_schedule';
+  title: string;
+  targetUsers: string[];
+  createdBy: string;
+  when?: string;
+  privateOnly: boolean;
+}
+
 export interface ChatMessage {
   id: string;
+  clientTxId?: string;
   ts: number;
   emisor: string;
   destino: string; // 'GENERAL' or username
@@ -172,10 +188,13 @@ export interface ChatMessage {
   fecha: string;
   leido: boolean;
   oculto_para: string[];
+  aiActions?: ChatAiActionSummary[];
+  pending?: boolean;
 }
 
 export interface CalendarEvent {
   id: string;
+  clientTxId?: string;
   fecha_hora: string;
   descripcion: string;
   usuarios_asignados: string[];
@@ -183,6 +202,8 @@ export interface CalendarEvent {
   creado_por: string;
   sonido?: string;
   notificado?: boolean;
+  origen_ia?: boolean;
+  rutina_id?: string;
 }
 
 export interface StorageFileItem {

@@ -1,33 +1,42 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  CalendarClock,
   Check,
   CheckCheck,
+  Clock,
+  Dumbbell,
   History,
+  ListTodo,
+  Lock,
   Mic,
   Search,
   Send,
   Smile,
+  Sparkles,
   Square,
+  StickyNote,
   Trash2,
   Users,
   X,
 } from 'lucide-react';
 import { apiRequest, buildUploadUrl, uploadFile } from '../lib/api';
-import type { ChatMessage, UserRole } from '../types/erp';
+import { enqueueOfflineOp, isOfflineNetworkError, makeClientTxId } from '../lib/offlineSync';
+import type { ChatAiActionSummary, ChatMessage, ModulePermissions, UserRole } from '../types/erp';
 
 interface ChatPanelProps {
   open: boolean;
   companyId: string;
   currentUser: string;
   currentRole: UserRole;
-  users: Array<{ nombre: string; correo: string; role: UserRole }>;
+  users: Array<{ nombre: string; correo: string; role: UserRole; modulos?: ModulePermissions }>;
   onlineUsers: string[];
   chatSidebar: ChatMessage[];
   noLeidos: Record<string, number>;
   activeChat: string | null;
   chatFontSize: number;
   incomingMessages: ChatMessage[];
+  gymOnlyMode?: boolean;
   onClose: () => void;
   onSelectChat: (conv: string | null) => void;
   onClearUnread: (conv: string) => void;
@@ -55,6 +64,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   activeChat,
   chatFontSize,
   incomingMessages,
+  gymOnlyMode = false,
   onClose,
   onSelectChat,
   onClearUnread,
@@ -68,9 +78,37 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const [draft, setDraft] = useState('');
   const [showEmojis, setShowEmojis] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
+  const [analyzingId, setAnalyzingId] = useState<string | null>(null);
+  const [aiAuto, setAiAuto] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('cistek_chat_ai_auto') !== '0';
+    } catch {
+      return true;
+    }
+  });
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const toggleAiAuto = () => {
+    setAiAuto((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('cistek_chat_ai_auto', next ? '1' : '0');
+      } catch {
+        // Ignore storage error
+      }
+      return next;
+    });
+  };
+
+  const isGymOnlyChat = useMemo(() => {
+    if (gymOnlyMode) return true;
+    if (!activeChat || activeChat === 'GENERAL') return false;
+    const peer = users.find((u) => u.nombre.toLowerCase() === activeChat.toLowerCase());
+    return Boolean(peer?.modulos?.gimnasio_cliente);
+  }, [gymOnlyMode, activeChat, users]);
 
   const loadHistory = async (conv: string, newOffset: number, appendOlder: boolean) => {
     setLoadingHist(true);
@@ -119,8 +157,22 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         ? last.destino
         : last.emisor;
     if (convo === activeChat) {
-      setMessages((prev) => (prev.some((m) => m.id === last.id) ? prev : [...prev, last]));
-      setTotalMsgs((t) => t + 1);
+      let wasNew = false;
+      setMessages((prev) => {
+        const idx = prev.findIndex(
+          (m) => m.id === last.id || (last.clientTxId && m.clientTxId === last.clientTxId)
+        );
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = last;
+          return next;
+        }
+        wasNew = true;
+        return [...prev, last];
+      });
+      if (wasNew) {
+        setTotalMsgs((t) => t + 1);
+      }
       setTimeout(() => {
         if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
       }, 30);
@@ -136,19 +188,179 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
 
   if (!open) return null;
 
+  const mentionMatch = draft.match(/(?:^|\s)@([^\s@]*)$/);
+  const mentionQuery = mentionMatch ? mentionMatch[1].toLowerCase() : null;
+  const mentionCandidates =
+    mentionQuery !== null
+      ? users
+          .filter(
+            (u) =>
+              u.nombre !== currentUser &&
+              (u.nombre.toLowerCase().includes(mentionQuery) ||
+                u.correo.toLowerCase().includes(mentionQuery))
+          )
+          .slice(0, 6)
+      : [];
+
+  const insertMention = (name: string) => {
+    setDraft((prev) => prev.replace(/(@[^\s@]*)$/, `@${name} `));
+    inputRef.current?.focus();
+  };
+
   const sendMessage = async () => {
     if (!draft.trim() || !activeChat) return;
     const text = draft.trim();
+    const target = activeChat;
+    const clientTxId = makeClientTxId('chat');
     setDraft('');
     setShowEmojis(false);
+
+    const queueOffline = () => {
+      const nowD = new Date();
+      enqueueOfflineOp({
+        clientTxId,
+        companyId,
+        kind: 'chat',
+        endpoint: '/api/chat/send',
+        method: 'POST',
+        payload: { destino: target, mensaje: text, tipo: 'text', enableAi: aiAuto },
+        summary: `Chat a ${target}: ${text.slice(0, 60)}`,
+        total: 0,
+        registradoPor: currentUser,
+        createdAtIso: nowD.toISOString(),
+      });
+      const optimistic: ChatMessage = {
+        id: clientTxId,
+        clientTxId,
+        ts: Math.floor(nowD.getTime() / 1000),
+        emisor: currentUser,
+        destino: target,
+        mensaje: text,
+        tipo: 'text',
+        hora: nowD.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' }),
+        fecha: nowD.toISOString().slice(0, 10),
+        leido: false,
+        oculto_para: [],
+        pending: true,
+      };
+      setMessages((prev) => [...prev, optimistic]);
+      setTimeout(() => {
+        if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+      }, 30);
+      notify('Mensaje en Cola', 'Se enviará automáticamente cuando el servidor vuelva a estar disponible.');
+    };
+
+    if (!navigator.onLine) {
+      queueOffline();
+      return;
+    }
+
     try {
       await apiRequest('/api/chat/send', {
         method: 'POST',
-        body: JSON.stringify({ destino: activeChat, mensaje: text, tipo: 'text' }),
+        body: JSON.stringify({
+          destino: target,
+          mensaje: text,
+          tipo: 'text',
+          clientTxId,
+          enableAi: aiAuto,
+        }),
       });
     } catch (err) {
-      notify('Error al enviar', (err as Error).message);
+      if (isOfflineNetworkError(err)) {
+        queueOffline();
+      } else {
+        notify('Error al enviar', (err as Error).message);
+      }
     }
+  };
+
+  const analyzeMessage = async (msgId: string) => {
+    if (analyzingId) return;
+    setAnalyzingId(msgId);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        actions: ChatAiActionSummary[];
+        message: ChatMessage;
+      }>('/api/chat/analyze-message', {
+        method: 'POST',
+        body: JSON.stringify({ messageId: msgId }),
+      });
+      if (res.message) {
+        setMessages((prev) => prev.map((m) => (m.id === msgId ? res.message : m)));
+      }
+      if (!res.actions || res.actions.length === 0) {
+        notify(
+          'Planificador IA',
+          isGymOnlyChat
+            ? 'No se detectaron rutinas ni horarios de entrenamiento en este mensaje.'
+            : 'No se detectaron tareas, post-its ni eventos en este mensaje.'
+        );
+      }
+    } catch (err) {
+      notify('Planificador IA', (err as Error).message);
+    } finally {
+      setAnalyzingId(null);
+    }
+  };
+
+  const renderAiActionRow = (act: ChatAiActionSummary) => {
+    const Icon =
+      act.kind === 'task'
+        ? ListTodo
+        : act.kind === 'postit'
+        ? StickyNote
+        : act.kind === 'gym_routine'
+        ? Dumbbell
+        : CalendarClock;
+    const label =
+      act.kind === 'task'
+        ? 'Tarea'
+        : act.kind === 'postit'
+        ? 'Post-it'
+        : act.kind === 'gym_routine'
+        ? 'Rutina'
+        : act.kind === 'gym_schedule'
+        ? 'Horario rutina'
+        : 'Calendario';
+    const otherNames = act.targetUsers.filter(
+      (u) => u.toLowerCase() !== currentUser.toLowerCase()
+    );
+    const privacyText = act.privateOnly
+      ? otherNames.length > 0
+        ? `Privado: tú y ${otherNames.join(', ')}`
+        : act.createdBy.toLowerCase() !== currentUser.toLowerCase()
+        ? `Privado: tú y ${act.createdBy}`
+        : 'Privado: solo tú'
+      : 'Equipo general';
+    return (
+      <div
+        key={act.id}
+        className="flex items-start gap-2 rounded-lg border border-indigo-400/30 bg-indigo-500/10 px-2.5 py-1.5 text-[11px] text-slate-800 dark:text-slate-100"
+      >
+        <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-500 dark:text-indigo-400" />
+        <div className="min-w-0 flex-1">
+          <div className="font-semibold leading-snug">
+            {label}: {act.title}
+          </div>
+          <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+            <span>Para: {act.targetUsers.join(', ')}</span>
+            {act.when && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums">{act.when}</span>
+              </>
+            )}
+            <span aria-hidden="true">·</span>
+            <span className="inline-flex items-center gap-0.5">
+              {act.privateOnly && <Lock className="h-2.5 w-2.5" />}
+              {privacyText}
+            </span>
+          </div>
+        </div>
+      </div>
+    );
   };
 
   const toggleRecording = async () => {
@@ -317,8 +529,15 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               <ArrowLeft className="h-5 w-5" />
             </button>
             <div className="min-w-0 flex-1">
-              <div className="truncate text-sm font-bold text-slate-900 dark:text-white">
-                {activeChat === 'GENERAL' ? 'Chat General' : activeChat}
+              <div className="flex items-center gap-1.5">
+                <span className="truncate text-sm font-bold text-slate-900 dark:text-white">
+                  {activeChat === 'GENERAL' ? 'Chat General' : activeChat}
+                </span>
+                {isGymOnlyChat && (
+                  <span className="shrink-0 rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                    Solo rutinas
+                  </span>
+                )}
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
                 {activeChat === 'GENERAL'
@@ -328,6 +547,25 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   : 'Desconectado'}
               </div>
             </div>
+            <button
+              type="button"
+              onClick={toggleAiAuto}
+              title={
+                aiAuto
+                  ? isGymOnlyChat
+                    ? 'IA automática activa (solo rutinas y horarios)'
+                    : 'IA automática activa (tareas, post-its y calendario)'
+                  : 'IA automática desactivada'
+              }
+              className={`inline-flex h-9 shrink-0 items-center gap-1 rounded-xl border px-2 text-[11px] font-semibold transition-colors ${
+                aiAuto
+                  ? 'border-indigo-500/40 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                  : 'border-slate-200 text-slate-500 hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">IA Auto</span>
+            </button>
             <button
               type="button"
               onClick={clearCurrentChat}
@@ -397,8 +635,22 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                         isMe ? 'text-blue-100' : 'text-slate-400'
                       }`}
                     >
-                      <span>{m.hora}</span>
-                      {canDelete && (
+                      <span>{m.pending ? 'Pendiente de envío' : m.hora}</span>
+                      {isMe &&
+                        m.tipo === 'text' &&
+                        !m.pending &&
+                        (!m.aiActions || m.aiActions.length === 0) && (
+                          <button
+                            type="button"
+                            disabled={analyzingId === m.id}
+                            onClick={() => void analyzeMessage(m.id)}
+                            className="hover:text-indigo-200 disabled:opacity-50"
+                            title="Analizar con IA para planificar"
+                          >
+                            <Sparkles className={`h-3 w-3 ${analyzingId === m.id ? 'animate-pulse' : ''}`} />
+                          </button>
+                        )}
+                      {canDelete && !m.pending && (
                         <button
                           type="button"
                           onClick={() => deleteMessage(m.id)}
@@ -409,13 +661,20 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                         </button>
                       )}
                       {isMe &&
-                        (m.leido ? (
+                        (m.pending ? (
+                          <Clock className="h-3 w-3 text-amber-200" />
+                        ) : m.leido ? (
                           <CheckCheck className="h-3 w-3 text-emerald-300" />
                         ) : (
                           <Check className="h-3 w-3" />
                         ))}
                     </div>
                   </div>
+                  {m.aiActions && m.aiActions.length > 0 && (
+                    <div className="mt-1 max-w-[85%] space-y-1">
+                      {m.aiActions.map((act) => renderAiActionRow(act))}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -436,6 +695,26 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             </div>
           )}
 
+          {mentionCandidates.length > 0 && (
+            <div className="border-t border-slate-200 bg-white px-2 py-1.5 dark:border-slate-800 dark:bg-slate-900">
+              <div className="mb-1 px-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                Mencionar usuario
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {mentionCandidates.map((u) => (
+                  <button
+                    key={u.nombre}
+                    type="button"
+                    onClick={() => insertMention(u.nombre)}
+                    className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-800 hover:border-blue-500 hover:bg-blue-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  >
+                    @{u.nombre}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="flex items-center gap-1.5 border-t border-slate-200 bg-white p-2.5 pb-safe dark:border-slate-800 dark:bg-slate-900">
             <button
               type="button"
@@ -445,13 +724,18 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               <Smile className="h-5 w-5" />
             </button>
             <input
+              ref={inputRef}
               type="text"
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') sendMessage();
               }}
-              placeholder="Escribe un mensaje..."
+              placeholder={
+                isGymOnlyChat
+                  ? 'Escribe o usa @ para asignar rutinas...'
+                  : 'Escribe o usa @usuario para planificar...'
+              }
               className="min-h-[44px] flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm outline-none focus:border-blue-500 dark:border-slate-800 dark:bg-slate-950"
             />
             <button

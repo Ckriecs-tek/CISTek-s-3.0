@@ -43,7 +43,7 @@
         "companyId": { "type": "string", "minLength": 2, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "clientTxId": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "kind": { "type": "string", "enum": ["sale", "cash", "payment", "purchase", "quote", "alert"] },
+        "kind": { "type": "string", "enum": ["sale", "cash", "payment", "purchase", "quote", "alert", "note", "calendar", "chat"] },
         "folio": { "type": "string", "maxLength": 64 },
         "cliente": { "type": "string", "maxLength": 140 },
         "metodoPago": { "type": "string", "maxLength": 40 },
@@ -73,6 +73,47 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["companyId", "ownerUid", "codigo", "descripcion", "precio1", "stock", "createdAt", "updatedAt"]
+    },
+    "CompanyBackupMeta": {
+      "title": "CompanyBackupMeta",
+      "description": "Metadatos del último respaldo completo de la empresa en Google Cloud Firestore.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "revision": { "type": "integer" },
+        "snapshotId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hostName": { "type": "string", "maxLength": 120 },
+        "appVersion": { "type": "string", "maxLength": 32 },
+        "sectionCount": { "type": "integer" },
+        "totalRecords": { "type": "integer" },
+        "sectionIds": { "type": "array" },
+        "uploadedBy": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "uploadedByEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "ownerUid", "revision", "snapshotId", "hostName", "appVersion", "sectionCount", "totalRecords", "sectionIds", "uploadedBy", "uploadedByEmail", "createdAt", "updatedAt"]
+    },
+    "CompanyBackupSection": {
+      "title": "CompanyBackupSection",
+      "description": "Sección nativa (mapa o fragmento de lista) del respaldo de una empresa para restauración en otra PC.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sectionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sectionKey": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "kind": { "type": "string", "enum": ["array", "object"] },
+        "partIndex": { "type": "integer" },
+        "totalParts": { "type": "integer" },
+        "snapshotId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "items": { "type": "array" },
+        "payload": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "ownerUid", "sectionId", "sectionKey", "kind", "partIndex", "totalParts", "snapshotId", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -86,11 +127,19 @@
     },
     "/companies/{companyId}/transactions/{txId}": {
       "schema": { "$ref": "#/entities/CloudTransaction" },
-      "description": "Movimientos POS, caja, abonos, cotizaciones y compras sincronizados"
+      "description": "Movimientos POS, caja, abonos, cotizaciones, compras, notas, calendario y chat sincronizados"
     },
     "/companies/{companyId}/catalog/{itemId}": {
       "schema": { "$ref": "#/entities/CatalogCloudItem" },
       "description": "Catálogo de productos respaldado en Google Cloud Firestore"
+    },
+    "/companies/{companyId}/backupMeta/{metaId}": {
+      "schema": { "$ref": "#/entities/CompanyBackupMeta" },
+      "description": "Metadatos del respaldo más reciente de la empresa (solo propietario o super-admin)"
+    },
+    "/companies/{companyId}/backupSections/{sectionId}": {
+      "schema": { "$ref": "#/entities/CompanyBackupSection" },
+      "description": "Secciones nativas del respaldo de la empresa (solo propietario o super-admin)"
     },
     "/users/{userId}/transactions/{txId}": {
       "schema": { "$ref": "#/entities/CloudTransaction" },

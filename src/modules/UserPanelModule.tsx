@@ -277,7 +277,7 @@ export const UserPanelModule: React.FC<UserPanelModuleProps> = ({
           )}
         </section>
 
-        {isAdmin && (
+        {(isAdmin || adminAssigned.length > 0) && (
           <section className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
             <h2 className="mb-3 text-base font-bold text-slate-900 dark:text-white">
               Tareas Asignadas por Mí
@@ -294,6 +294,10 @@ export const UserPanelModule: React.FC<UserPanelModuleProps> = ({
                     className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs dark:border-slate-800 dark:bg-slate-950"
                   >
                     <div className="font-semibold text-slate-900 dark:text-white">{a.asunto}</div>
+                    <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      Para: {(a.destinatarios || []).join(', ')}
+                      {a.fecha_limite ? ` · Vence: ${a.fecha_limite}` : ''}
+                    </div>
                     <div className="mt-1 text-slate-500">
                       {a.atendido
                         ? 'Finalizada'

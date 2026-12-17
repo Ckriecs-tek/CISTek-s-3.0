@@ -88,6 +88,7 @@ import type {
   BreakStatus,
   CalendarEvent,
   CashMovement,
+  ChatAiActionSummary,
   ChatMessage,
   ClientItem,
   CompanyRecord,
@@ -113,6 +114,7 @@ import type {
   UserRecord,
   UserRole,
 } from './server/types.ts';
+import { analyzeChatMessageForPlan } from './server/chatPlanner.ts';
 
 function getServerGemini(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -456,7 +458,10 @@ app.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
   }
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,PUT,DELETE,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,Accept,X-Requested-With');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type,Authorization,Accept,X-Requested-With,ngrok-skip-browser-warning'
+  );
   if (req.headers['access-control-request-private-network'] === 'true') {
     res.setHeader('Access-Control-Allow-Private-Network', 'true');
   }
@@ -466,7 +471,7 @@ app.use((req, res, next) => {
   }
   next();
 });
-app.use(express.json({ limit: '15mb' }));
+app.use(express.json({ limit: '30mb' }));
 
 app.get('/api/server-info', (_req, res) => {
   const nets = os.networkInterfaces();
@@ -552,6 +557,121 @@ function emitOnlinePresence(companyId: string): void {
   broadcastToCompany(companyId, 'personal_online', set ? Array.from(set) : []);
 }
 
+function sameUser(a?: string | null, b?: string | null): boolean {
+  return Boolean(a && b && a.trim().toLowerCase() === b.trim().toLowerCase());
+}
+
+function isAlertGeneral(a: AlertItem): boolean {
+  return (a.destinatarios || []).some((d) => d.trim().toLowerCase() === 'general');
+}
+
+function canUserSeeAlert(a: AlertItem, username?: string | null): boolean {
+  if (!username) return false;
+  if (isAlertGeneral(a)) return true;
+  if (sameUser(a.emisor, username)) return true;
+  return (a.destinatarios || []).some((d) => sameUser(d, username));
+}
+
+function isCalendarGeneral(ev: CalendarEvent): boolean {
+  const list = ev.usuarios_asignados || [];
+  if (list.length === 0) return false;
+  return list.some((u) => u.trim().toLowerCase() === 'general');
+}
+
+function canUserSeeCalendarEvent(ev: CalendarEvent, username?: string | null): boolean {
+  if (!username) return false;
+  if (isCalendarGeneral(ev)) return true;
+  if (sameUser(ev.creado_por, username)) return true;
+  return (ev.usuarios_asignados || []).some((u) => sameUser(u, username));
+}
+
+function canUserSeeChatMessage(m: ChatMessage, username?: string | null): boolean {
+  if (!username) return false;
+  if ((m.oculto_para || []).some((u) => sameUser(u, username))) return false;
+  if (m.destino === 'GENERAL') return true;
+  return sameUser(m.emisor, username) || sameUser(m.destino, username);
+}
+
+function canUserSeeAiAction(act: ChatAiActionSummary, username?: string | null): boolean {
+  if (!username) return false;
+  if (!act.privateOnly) return true;
+  if (sameUser(act.createdBy, username)) return true;
+  if ((act.targetUsers || []).some((u) => u.trim().toLowerCase() === 'general')) return true;
+  return (act.targetUsers || []).some((u) => sameUser(u, username));
+}
+
+function filterChatMessageForUser(m: ChatMessage, username?: string | null): ChatMessage {
+  if (!m.aiActions || m.aiActions.length === 0) return m;
+  const visibleActions = m.aiActions.filter((act) => canUserSeeAiAction(act, username));
+  if (visibleActions.length === m.aiActions.length) return m;
+  return { ...m, aiActions: visibleActions.length > 0 ? visibleActions : undefined };
+}
+
+function broadcastAlertsFiltered(companyId: string, allAlerts: AlertItem[]): void {
+  for (const client of wss.clients) {
+    const cs = client as ClientSocket;
+    if (cs.readyState === WebSocket.OPEN && cs.companyId === companyId && cs.username) {
+      const visible = allAlerts.filter((a) => canUserSeeAlert(a, cs.username));
+      cs.send(JSON.stringify({ event: 'actualizar_alertas', payload: visible }));
+    }
+  }
+}
+
+function broadcastAlertSoundFiltered(companyId: string, alert: AlertItem): void {
+  const msg = JSON.stringify({ event: 'recibir_alerta_sonido', payload: alert });
+  for (const client of wss.clients) {
+    const cs = client as ClientSocket;
+    if (
+      cs.readyState === WebSocket.OPEN &&
+      cs.companyId === companyId &&
+      canUserSeeAlert(alert, cs.username)
+    ) {
+      cs.send(msg);
+    }
+  }
+}
+
+function broadcastCalendarFiltered(companyId: string, allEvents: CalendarEvent[]): void {
+  for (const client of wss.clients) {
+    const cs = client as ClientSocket;
+    if (cs.readyState === WebSocket.OPEN && cs.companyId === companyId && cs.username) {
+      const visible = allEvents.filter((ev) => canUserSeeCalendarEvent(ev, cs.username));
+      cs.send(JSON.stringify({ event: 'actualizar_calendario', payload: visible }));
+    }
+  }
+}
+
+function broadcastCalendarAlarmFiltered(companyId: string, ev: CalendarEvent): void {
+  const msg = JSON.stringify({ event: 'recibir_alerta_calendario', payload: ev });
+  for (const client of wss.clients) {
+    const cs = client as ClientSocket;
+    if (
+      cs.readyState === WebSocket.OPEN &&
+      cs.companyId === companyId &&
+      canUserSeeCalendarEvent(ev, cs.username)
+    ) {
+      cs.send(msg);
+    }
+  }
+}
+
+function broadcastChatEventFiltered(
+  companyId: string,
+  event: 'recibir_mensaje_chat' | 'chat_mensaje_actualizado',
+  msg: ChatMessage
+): void {
+  for (const client of wss.clients) {
+    const cs = client as ClientSocket;
+    if (
+      cs.readyState === WebSocket.OPEN &&
+      cs.companyId === companyId &&
+      canUserSeeChatMessage(msg, cs.username)
+    ) {
+      cs.send(JSON.stringify({ event, payload: filterChatMessageForUser(msg, cs.username) }));
+    }
+  }
+}
+
 wss.on('connection', (ws: ClientSocket, req) => {
   try {
     const url = new URL(req.url || '/', 'http://localhost');
@@ -612,7 +732,7 @@ setInterval(() => {
 }, 30_000);
 
 runMaintenanceCleanup(
-  (companyId, alerts) => broadcastToCompany(companyId, 'actualizar_alertas', alerts),
+  (companyId, alerts) => broadcastAlertsFiltered(companyId, alerts),
   (companyId, folders) => broadcastToCompany(companyId, 'actualizar_almacen_global', folders)
 );
 
@@ -1942,7 +2062,9 @@ app.get('/api/bootstrap', requireUserAuth, (req: AuthedRequest, res) => {
   if (clientesChanged) saveJson(clientesPath, clientes);
 
   const allChat = loadJson<ChatMessage[]>(getCompanyFile(companyId, 'chat_logs/memoria.json'), []);
-  const visibleChat = allChat.filter((m) => !(m.oculto_para || []).includes(username));
+  const visibleChat = allChat
+    .filter((m) => canUserSeeChatMessage(m, username))
+    .map((m) => filterChatMessageForUser(m, username));
   const chatSidebar: ChatMessage[] = [];
   const seenConvos = new Set<string>();
   const noLeidos: Record<string, number> = {};
@@ -2027,11 +2149,15 @@ app.get('/api/bootstrap', requireUserAuth, (req: AuthedRequest, res) => {
     })),
     onlineUsers: Array.from(onlineUsers.get(companyId) || []),
     breaks: activeBreaks.get(companyId) || {},
-    alertas: loadJson<AlertItem[]>(getCompanyFile(companyId, 'config/alertas.json'), []),
+    alertas: loadJson<AlertItem[]>(getCompanyFile(companyId, 'config/alertas.json'), []).filter((a) =>
+      canUserSeeAlert(a, username)
+    ),
     botones: loadJson<CustomAlertButton[]>(getCompanyFile(companyId, 'config/botones.json'), []),
     chatSidebar,
     noLeidos,
-    tareasCal: loadJson<CalendarEvent[]>(getCompanyFile(companyId, 'scheduled/prog.json'), []),
+    tareasCal: loadJson<CalendarEvent[]>(getCompanyFile(companyId, 'scheduled/prog.json'), []).filter((ev) =>
+      canUserSeeCalendarEvent(ev, username)
+    ),
     almacen: loadJson<StorageFolder[]>(getCompanyFile(companyId, 'config/almacen.json'), []),
     inventario: loadJson<ProductItem[]>(getCompanyFile(companyId, 'config/inventario.json'), []),
     ventas: loadJson<SaleRecord[]>(getCompanyFile(companyId, 'logs/ventas.json'), []),
@@ -2082,7 +2208,8 @@ app.post('/api/alerts', requireUserAuth, (req: AuthedRequest, res) => {
   const companyId = req.auth!.companyId;
   const username = req.auth!.username!;
   const role = req.auth!.role!;
-  const { asunto, prioridad, destinatarios, sonido, adjunto, clientTxId } = req.body as Partial<AlertItem>;
+  const { asunto, prioridad, destinatarios, sonido, adjunto, fecha_limite, clientTxId } =
+    req.body as Partial<AlertItem>;
   if (!asunto?.trim()) {
     res.status(400).json({ error: 'Asunto requerido' });
     return;
@@ -2091,7 +2218,9 @@ app.post('/api/alerts', requireUserAuth, (req: AuthedRequest, res) => {
   const p = getCompanyFile(companyId, 'config/alertas.json');
   const alertas = loadJson<AlertItem[]>(p, []);
   if (clientTxId) {
-    const existingAlert = alertas.find((a) => a.clientTxId === clientTxId);
+    const existingAlert = alertas.find(
+      (a) => a.clientTxId === clientTxId && canUserSeeAlert(a, username)
+    );
     if (existingAlert) {
       res.json(existingAlert);
       return;
@@ -2117,14 +2246,15 @@ app.post('/api/alerts', requireUserAuth, (req: AuthedRequest, res) => {
     adjunto: adjunto || '',
     hora: formatTime12h(now),
     fecha_creacion: formatDate10(now),
+    fecha_limite: fecha_limite?.trim() || undefined,
     aceptado_por: null,
     atendido: false,
   };
 
   alertas.push(alert);
   saveJson(p, alertas);
-  broadcastToCompany(companyId, 'actualizar_alertas', alertas);
-  broadcastToCompany(companyId, 'recibir_alerta_sonido', alert);
+  broadcastAlertsFiltered(companyId, alertas);
+  broadcastAlertSoundFiltered(companyId, alert);
   res.json(alert);
 });
 
@@ -2135,29 +2265,44 @@ app.patch('/api/alerts/:id/accept', requireUserAuth, (req: AuthedRequest, res) =
   const alertas = loadJson<AlertItem[]>(p, []);
   const now = new Date();
   const target = alertas.find((a) => a.id === req.params.id);
-  if (target && !target.aceptado_por) {
+  if (!target) {
+    res.status(404).json({ error: 'Tarea no encontrada' });
+    return;
+  }
+  if (!canUserSeeAlert(target, username)) {
+    res.status(403).json({ error: 'No tienes acceso a esta tarea privada' });
+    return;
+  }
+  if (!target.aceptado_por) {
     target.aceptado_por = username;
     target.hora_aceptado = formatTime12h(now);
     target.fecha_aceptado = formatDate10(now);
     saveJson(p, alertas);
-    broadcastToCompany(companyId, 'actualizar_alertas', alertas);
+    broadcastAlertsFiltered(companyId, alertas);
   }
   res.json({ ok: true });
 });
 
 app.patch('/api/alerts/:id/finish', requireUserAuth, (req: AuthedRequest, res) => {
   const companyId = req.auth!.companyId;
+  const username = req.auth!.username!;
   const p = getCompanyFile(companyId, 'config/alertas.json');
   const alertas = loadJson<AlertItem[]>(p, []);
   const now = new Date();
   const target = alertas.find((a) => a.id === req.params.id);
-  if (target) {
-    target.atendido = true;
-    target.hora_fin = formatTime12h(now);
-    target.fecha_fin = formatDate10(now);
-    saveJson(p, alertas);
-    broadcastToCompany(companyId, 'actualizar_alertas', alertas);
+  if (!target) {
+    res.status(404).json({ error: 'Tarea no encontrada' });
+    return;
   }
+  if (!canUserSeeAlert(target, username)) {
+    res.status(403).json({ error: 'No tienes acceso a esta tarea privada' });
+    return;
+  }
+  target.atendido = true;
+  target.hora_fin = formatTime12h(now);
+  target.fecha_fin = formatDate10(now);
+  saveJson(p, alertas);
+  broadcastAlertsFiltered(companyId, alertas);
   res.json({ ok: true });
 });
 
@@ -2169,10 +2314,25 @@ app.patch('/api/alerts/:id', requireUserAuth, (req: AuthedRequest, res) => {
   const p = getCompanyFile(companyId, 'config/alertas.json');
   const alertas = loadJson<AlertItem[]>(p, []);
   const target = alertas.find((a) => a.id === req.params.id);
-  if (target && (target.emisor === username || role === 'admin' || role === 'creador') && asunto?.trim()) {
+  if (!target) {
+    res.status(404).json({ error: 'Tarea no encontrada' });
+    return;
+  }
+  if (!canUserSeeAlert(target, username)) {
+    res.status(403).json({ error: 'No tienes acceso a esta tarea privada' });
+    return;
+  }
+  const canEdit =
+    sameUser(target.emisor, username) ||
+    (isAlertGeneral(target) && (role === 'admin' || role === 'creador'));
+  if (!canEdit) {
+    res.status(403).json({ error: 'Solo quien asignó la tarea puede editarla' });
+    return;
+  }
+  if (asunto?.trim()) {
     target.asunto = asunto.trim();
     saveJson(p, alertas);
-    broadcastToCompany(companyId, 'actualizar_alertas', alertas);
+    broadcastAlertsFiltered(companyId, alertas);
   }
   res.json({ ok: true });
 });
@@ -2183,11 +2343,25 @@ app.delete('/api/alerts/:id', requireUserAuth, (req: AuthedRequest, res) => {
   const role = req.auth!.role!;
   const p = getCompanyFile(companyId, 'config/alertas.json');
   const alertas = loadJson<AlertItem[]>(p, []);
-  const filtered = alertas.filter(
-    (a) => !(a.id === req.params.id && (a.emisor === username || role === 'admin' || role === 'creador'))
-  );
+  const target = alertas.find((a) => a.id === req.params.id);
+  if (!target) {
+    res.status(404).json({ error: 'Tarea no encontrada' });
+    return;
+  }
+  if (!canUserSeeAlert(target, username)) {
+    res.status(403).json({ error: 'No tienes acceso a esta tarea privada' });
+    return;
+  }
+  const canDelete =
+    sameUser(target.emisor, username) ||
+    (isAlertGeneral(target) && (role === 'admin' || role === 'creador'));
+  if (!canDelete) {
+    res.status(403).json({ error: 'Solo quien asignó la tarea puede eliminarla' });
+    return;
+  }
+  const filtered = alertas.filter((a) => a.id !== req.params.id);
   saveJson(p, filtered);
-  broadcastToCompany(companyId, 'actualizar_alertas', filtered);
+  broadcastAlertsFiltered(companyId, filtered);
   res.json({ ok: true });
 });
 
@@ -2232,7 +2406,11 @@ app.delete('/api/alert-buttons/:id', requireAdmin, (req: AuthedRequest, res) => 
 app.post('/api/notes', requireUserAuth, (req: AuthedRequest, res) => {
   const companyId = req.auth!.companyId;
   const username = req.auth!.username!;
-  const { asunto, info } = req.body as { asunto?: string; info?: string };
+  const { asunto, info, clientTxId } = req.body as {
+    asunto?: string;
+    info?: string;
+    clientTxId?: string;
+  };
   if (!asunto?.trim() || !info?.trim()) {
     res.status(400).json({ error: 'Asunto e información requeridos' });
     return;
@@ -2243,8 +2421,13 @@ app.post('/api/notes', requireUserAuth, (req: AuthedRequest, res) => {
     return;
   }
   user.notas = user.notas || [];
+  if (clientTxId && user.notas.some((n) => n.clientTxId === clientTxId)) {
+    res.json(user.notas);
+    return;
+  }
   user.notas.push({
-    id: `${Date.now()}`,
+    id: `${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+    clientTxId: clientTxId?.trim() || undefined,
     asunto: asunto.trim(),
     info: info.trim(),
     fecha: formatDateTime12h(new Date()),
@@ -2327,6 +2510,664 @@ app.post('/api/breaks/end', requireUserAuth, (req: AuthedRequest, res) => {
 });
 
 // ==========================================
+// AI CHAT PLANNER HELPERS & BACKUP ENDPOINTS
+// ==========================================
+const BACKUP_SECTION_FILES = new Set<string>([
+  'chat_logs/memoria.json',
+  'config/alertas.json',
+  'config/almacen.json',
+  'config/botones.json',
+  'config/clientes.json',
+  'config/compras.json',
+  'config/inventario.json',
+  'config/menu_dia.json',
+  'config/proveedores.json',
+  'config/sistema.json',
+  'gym/members.json',
+  'gym/promos.json',
+  'gym/routines.json',
+  'gym/visits.json',
+  'logs/auditoria.json',
+  'logs/breaks.json',
+  'logs/caja.json',
+  'logs/contabilidad.json',
+  'logs/cotizaciones.json',
+  'logs/cuentas_clientes.json',
+  'logs/cuentas_empleados.json',
+  'logs/restaurante_historial.json',
+  'logs/restaurante_mesas.json',
+  'logs/restaurante_pedidos.json',
+  'logs/ventas.json',
+  'scheduled/prog.json',
+]);
+
+function isUserCoachOnly(u?: UserRecord | null): boolean {
+  if (!u || u.role === 'admin' || u.role === 'creador') return false;
+  const m = u.modulos;
+  if (!m?.gimnasio_coach) return false;
+  return !m.punto_venta && !m.restaurante && !m.contabilidad && !m.ventas && !m.inventario_compras;
+}
+
+function isUserGymStaffRecord(u?: UserRecord | null): boolean {
+  if (!u) return false;
+  if (u.role === 'admin' || u.role === 'creador') return true;
+  if (u.modulos?.gimnasio_coach) return true;
+  if (u.modulos?.gimnasio && !u.modulos?.gimnasio_cliente) return true;
+  return false;
+}
+
+function isChatGymOnlyMode(
+  company: CompanyRecord | undefined,
+  sender: UserRecord | undefined | null,
+  target: UserRecord | undefined | null
+): boolean {
+  if (sender?.modulos?.gimnasio_cliente || target?.modulos?.gimnasio_cliente) return true;
+  if (isUserCoachOnly(sender)) return true;
+  if (
+    company &&
+    company.id !== 'master' &&
+    (company.modulos?.gimnasio || company.renta?.gimnasio?.activa) &&
+    !company.modulos?.punto_venta &&
+    !company.modulos?.restaurante
+  ) {
+    return true;
+  }
+  return false;
+}
+
+const aiNoticeSentAt = new Map<string, number>();
+
+async function applyAiChatPlanForMessage(
+  companyId: string,
+  messageId: string
+): Promise<{
+  actions: ChatAiActionSummary[];
+  gymOnlyMode: boolean;
+  message: ChatMessage;
+}> {
+  const ai = getServerGemini();
+  if (!ai) {
+    const err = new Error('El planificador IA no está disponible en este servidor.') as Error & {
+      code?: string;
+    };
+    err.code = 'NO_GEMINI_KEY';
+    throw err;
+  }
+
+  const chatPath = getCompanyFile(companyId, 'chat_logs/memoria.json');
+  const initialHistory = loadJson<ChatMessage[]>(chatPath, []);
+  const sourceMsg = initialHistory.find((m) => m.id === messageId);
+  if (!sourceMsg || sourceMsg.tipo !== 'text' || !sourceMsg.mensaje.trim()) {
+    const err = new Error('Mensaje de texto no encontrado.') as Error & { code?: string };
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
+
+  const companies = loadCompanies();
+  const company = companies.find((c) => c.id === companyId);
+  const users = loadCompanyUsers(companyId).filter((u) => u.status !== 'baja');
+  const sender = users.find((u) => sameUser(u.nombre, sourceMsg.emisor)) || null;
+  const dmTarget =
+    sourceMsg.destino === 'GENERAL'
+      ? null
+      : users.find((u) => sameUser(u.nombre, sourceMsg.destino)) || null;
+
+  const gymOnlyMode = isChatGymOnlyMode(company, sender, dmTarget);
+  const gymEnabled = isCompanyGymEnabled(companyId);
+
+  const recentMessages = initialHistory
+    .filter((m) => {
+      if (m.id === sourceMsg.id || m.tipo !== 'text') return false;
+      if (sourceMsg.destino === 'GENERAL') return m.destino === 'GENERAL';
+      return (
+        (sameUser(m.emisor, sourceMsg.emisor) && sameUser(m.destino, sourceMsg.destino)) ||
+        (sameUser(m.emisor, sourceMsg.destino) && sameUser(m.destino, sourceMsg.emisor))
+      );
+    })
+    .slice(-6)
+    .map((m) => ({
+      emisor: m.emisor,
+      destino: m.destino,
+      mensaje: m.mensaje,
+      hora: m.hora,
+    }));
+
+  const routinesPath = getCompanyFile(companyId, 'gym/routines.json');
+  const existingRoutines = gymEnabled ? loadJson<GymRoutine[]>(routinesPath, []) : [];
+
+  const now = new Date();
+  const weekdays = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  const nowLocal = `${formatDate10(now)} ${hh}:${mm}`;
+
+  const planned = await analyzeChatMessageForPlan({
+    ai,
+    sender: sourceMsg.emisor,
+    channel: sourceMsg.destino,
+    message: sourceMsg.mensaje,
+    nowLocal,
+    weekdayName: weekdays[now.getDay()],
+    users: users.map((u) => ({
+      nombre: u.nombre,
+      role: u.role,
+      isGymClient: Boolean(u.modulos?.gimnasio_cliente),
+      isGymCoach: Boolean(u.modulos?.gimnasio_coach),
+    })),
+    recentMessages,
+    existingRoutines: existingRoutines.map((r) => ({
+      id: r.id,
+      titulo: r.titulo,
+      categoria: r.categoria,
+    })),
+    gymOnlyMode,
+  });
+
+  if (planned.length === 0) {
+    return { actions: [], gymOnlyMode, message: sourceMsg };
+  }
+
+  const summaries: ChatAiActionSummary[] = [];
+  const alertsPath = getCompanyFile(companyId, 'config/alertas.json');
+  const calPath = getCompanyFile(companyId, 'scheduled/prog.json');
+  const membersPath = getCompanyFile(companyId, 'gym/members.json');
+  const senderIsGymStaff = isUserGymStaffRecord(sender);
+
+  let alertsDirty = false;
+  let calDirty = false;
+  let gymDirty = false;
+  const alerts = loadJson<AlertItem[]>(alertsPath, []);
+  const events = loadJson<CalendarEvent[]>(calPath, []);
+  const newAlertsToRing: AlertItem[] = [];
+  const notificationsToSend: Array<{ users: string[]; summary: string; kind: 'alert' | 'calendar' | 'info' }> = [];
+
+  for (const act of planned) {
+    if (gymOnlyMode && act.kind !== 'gym_routine' && act.kind !== 'gym_schedule') {
+      continue;
+    }
+
+    const validTargets: string[] = [];
+    for (const t of act.targetUsers) {
+      if (t === 'GENERAL') {
+        if (sourceMsg.destino === 'GENERAL' && !gymOnlyMode && act.kind !== 'postit') {
+          validTargets.push('GENERAL');
+        }
+        continue;
+      }
+      const match = users.find((u) => sameUser(u.nombre, t));
+      if (match) validTargets.push(match.nombre);
+    }
+
+    const uniqueTargets = Array.from(new Set(validTargets));
+    if (uniqueTargets.length === 0) continue;
+    const isPrivate = !uniqueTargets.includes('GENERAL');
+    const actionId = `ai_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+
+    if (act.kind === 'task') {
+      const alert: AlertItem = {
+        id: `${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+        emisor: sourceMsg.emisor,
+        destinatarios: uniqueTargets,
+        asunto: act.title,
+        prioridad: act.priority,
+        sonido: 'alerta_corporativa',
+        hora: formatTime12h(now),
+        fecha_creacion: formatDate10(now),
+        fecha_limite: act.dueDateTime || undefined,
+        origen_ia: true,
+        aceptado_por: null,
+        atendido: false,
+      };
+      alerts.push(alert);
+      newAlertsToRing.push(alert);
+      alertsDirty = true;
+
+      if (act.dueDateTime) {
+        events.push({
+          id: `${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+          fecha_hora: act.dueDateTime,
+          descripcion: act.title,
+          usuarios_asignados: uniqueTargets,
+          completada: false,
+          creado_por: sourceMsg.emisor,
+          sonido: 'calendario_campana',
+          notificado: false,
+          origen_ia: true,
+        });
+        calDirty = true;
+      }
+
+      summaries.push({
+        id: actionId,
+        kind: 'task',
+        title: act.title,
+        targetUsers: uniqueTargets,
+        createdBy: sourceMsg.emisor,
+        when: act.dueDateTime || undefined,
+        privateOnly: isPrivate,
+      });
+      notificationsToSend.push({
+        users: isPrivate ? Array.from(new Set([sourceMsg.emisor, ...uniqueTargets])) : ['GENERAL'],
+        summary: `Tarea "${act.title}" asignada a ${uniqueTargets.join(', ')}${act.dueDateTime ? ` (${act.dueDateTime})` : ''}.`,
+        kind: 'alert',
+      });
+    } else if (act.kind === 'postit') {
+      const recipients = uniqueTargets.filter((t) => t !== 'GENERAL');
+      if (recipients.length === 0) continue;
+      for (const targetName of recipients) {
+        const freshUser = findUserByIdentifier(companyId, targetName);
+        if (!freshUser) continue;
+        freshUser.notas = freshUser.notas || [];
+        freshUser.notas.push({
+          id: `${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+          asunto: act.title,
+          info: act.dueDateTime ? `${act.details}\n(${act.dueDateTime})` : act.details,
+          fecha: formatDateTime12h(now),
+          creado_por: sourceMsg.emisor,
+          origen_ia: true,
+        });
+        saveUser(companyId, freshUser);
+        broadcastToUser(companyId, freshUser.nombre, 'actualizar_notas', freshUser.notas);
+      }
+      summaries.push({
+        id: actionId,
+        kind: 'postit',
+        title: act.title,
+        targetUsers: recipients,
+        createdBy: sourceMsg.emisor,
+        when: act.dueDateTime || undefined,
+        privateOnly: true,
+      });
+      notificationsToSend.push({
+        users: Array.from(new Set([sourceMsg.emisor, ...recipients])),
+        summary: `Post-it "${act.title}" guardado para ${recipients.join(', ')}.`,
+        kind: 'info',
+      });
+    } else if (act.kind === 'calendar') {
+      if (!act.dueDateTime) continue;
+      events.push({
+        id: `${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+        fecha_hora: act.dueDateTime,
+        descripcion: act.title,
+        usuarios_asignados: uniqueTargets,
+        completada: false,
+        creado_por: sourceMsg.emisor,
+        sonido: 'calendario_campana',
+        notificado: false,
+        origen_ia: true,
+      });
+      calDirty = true;
+      summaries.push({
+        id: actionId,
+        kind: 'calendar',
+        title: act.title,
+        targetUsers: uniqueTargets,
+        createdBy: sourceMsg.emisor,
+        when: act.dueDateTime,
+        privateOnly: isPrivate,
+      });
+      notificationsToSend.push({
+        users: isPrivate ? Array.from(new Set([sourceMsg.emisor, ...uniqueTargets])) : ['GENERAL'],
+        summary: `Evento "${act.title}" agendado para ${act.dueDateTime}.`,
+        kind: 'calendar',
+      });
+    } else if (act.kind === 'gym_routine' && gymEnabled && senderIsGymStaff) {
+      const recipients = uniqueTargets.filter((t) => t !== 'GENERAL');
+      if (recipients.length === 0) continue;
+      const routines = loadJson<GymRoutine[]>(routinesPath, []);
+      const desiredName = act.routineName || act.title;
+      let routine = routines.find(
+        (r) => r.titulo.trim().toLowerCase() === desiredName.trim().toLowerCase()
+      );
+      if (!routine) {
+        routine = {
+          id: `grut_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+          titulo: desiredName,
+          categoria: act.routineCategory || 'Fuerza',
+          nivel: act.routineLevel || 'Intermedio',
+          descripcion: act.details || desiredName,
+          ejercicios: act.exercises || [],
+          imagenes: [],
+          creadoPor: sourceMsg.emisor,
+          fechaCreacion: formatDate10(now),
+        };
+        routines.push(routine);
+        saveJson(routinesPath, routines);
+        gymDirty = true;
+      }
+
+      const members = loadJson<GymMembership[]>(membersPath, []);
+      let membersChanged = false;
+      for (const targetName of recipients) {
+        const member = members.find(
+          (m) =>
+            sameUser(m.usuarioVinculado, targetName) || sameUser(m.nombre, targetName)
+        );
+        if (member) {
+          member.rutinaIds = Array.isArray(member.rutinaIds) ? member.rutinaIds : [];
+          if (!member.rutinaIds.includes(routine.id)) {
+            member.rutinaIds.push(routine.id);
+            membersChanged = true;
+          }
+        }
+      }
+      if (membersChanged) {
+        saveJson(membersPath, members);
+        gymDirty = true;
+      }
+
+      if (act.dueDateTime) {
+        events.push({
+          id: `${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+          fecha_hora: act.dueDateTime,
+          descripcion: `Rutina: ${routine.titulo}`,
+          usuarios_asignados: recipients,
+          completada: false,
+          creado_por: sourceMsg.emisor,
+          sonido: 'calendario_campana',
+          notificado: false,
+          origen_ia: true,
+          rutina_id: routine.id,
+        });
+        calDirty = true;
+      }
+
+      const alert: AlertItem = {
+        id: `${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+        emisor: sourceMsg.emisor,
+        destinatarios: recipients,
+        asunto: `RUTINA: ${routine.titulo}`,
+        prioridad: 'Media',
+        sonido: 'alerta_corporativa',
+        hora: formatTime12h(now),
+        fecha_creacion: formatDate10(now),
+        fecha_limite: act.dueDateTime || undefined,
+        origen_ia: true,
+        aceptado_por: null,
+        atendido: false,
+      };
+      alerts.push(alert);
+      newAlertsToRing.push(alert);
+      alertsDirty = true;
+
+      summaries.push({
+        id: actionId,
+        kind: 'gym_routine',
+        title: routine.titulo,
+        targetUsers: recipients,
+        createdBy: sourceMsg.emisor,
+        when: act.dueDateTime || undefined,
+        privateOnly: true,
+      });
+      notificationsToSend.push({
+        users: Array.from(new Set([sourceMsg.emisor, ...recipients])),
+        summary: `Rutina "${routine.titulo}" asignada a ${recipients.join(', ')}.`,
+        kind: 'info',
+      });
+    } else if (act.kind === 'gym_schedule' && gymEnabled && act.dueDateTime) {
+      const recipients = uniqueTargets.filter((t) => t !== 'GENERAL');
+      if (recipients.length === 0) continue;
+      if (!senderIsGymStaff && !recipients.every((r) => sameUser(r, sourceMsg.emisor))) {
+        continue;
+      }
+      const routines = loadJson<GymRoutine[]>(routinesPath, []);
+      const desiredName = act.routineName || act.title;
+      const routine = routines.find(
+        (r) => r.titulo.trim().toLowerCase() === desiredName.trim().toLowerCase()
+      );
+      events.push({
+        id: `${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+        fecha_hora: act.dueDateTime,
+        descripcion: `Rutina: ${routine?.titulo || desiredName}`,
+        usuarios_asignados: recipients,
+        completada: false,
+        creado_por: sourceMsg.emisor,
+        sonido: 'calendario_campana',
+        notificado: false,
+        origen_ia: true,
+        rutina_id: routine?.id,
+      });
+      calDirty = true;
+      summaries.push({
+        id: actionId,
+        kind: 'gym_schedule',
+        title: routine?.titulo || desiredName,
+        targetUsers: recipients,
+        createdBy: sourceMsg.emisor,
+        when: act.dueDateTime,
+        privateOnly: true,
+      });
+      notificationsToSend.push({
+        users: Array.from(new Set([sourceMsg.emisor, ...recipients])),
+        summary: `Horario de rutina "${routine?.titulo || desiredName}" agendado para ${act.dueDateTime}.`,
+        kind: 'calendar',
+      });
+    }
+  }
+
+  if (alertsDirty) {
+    saveJson(alertsPath, alerts);
+    broadcastAlertsFiltered(companyId, alerts);
+    for (const al of newAlertsToRing) {
+      broadcastAlertSoundFiltered(companyId, al);
+    }
+  }
+  if (calDirty) {
+    saveJson(calPath, events);
+    broadcastCalendarFiltered(companyId, events);
+  }
+  if (gymDirty) {
+    broadcastGymState(companyId);
+  }
+
+  let updatedMsg = sourceMsg;
+  if (summaries.length > 0) {
+    const freshHistory = loadJson<ChatMessage[]>(chatPath, []);
+    const targetMsg = freshHistory.find((m) => m.id === messageId);
+    if (targetMsg) {
+      targetMsg.aiActions = [...(targetMsg.aiActions || []), ...summaries];
+      saveJson(chatPath, freshHistory);
+      updatedMsg = targetMsg;
+      broadcastChatEventFiltered(companyId, 'chat_mensaje_actualizado', targetMsg);
+    }
+    for (const note of notificationsToSend) {
+      if (note.users.includes('GENERAL')) {
+        broadcastToCompany(companyId, 'chat_ia_creado', {
+          summary: note.summary,
+          kind: note.kind,
+        });
+      } else {
+        for (const u of note.users) {
+          broadcastToUser(companyId, u, 'chat_ia_creado', {
+            summary: note.summary,
+            kind: note.kind,
+          });
+        }
+      }
+    }
+  }
+
+  return { actions: summaries, gymOnlyMode, message: updatedMsg };
+}
+
+app.get('/api/backup/export', requireAdmin, (req: AuthedRequest, res) => {
+  const companyId = req.auth!.companyId;
+  const companies = loadCompanies();
+  const comp = companies.find((c) => c.id === companyId) || null;
+  const users = loadCompanyUsers(companyId);
+  const files: Record<string, unknown> = {};
+  let totalRecords = users.length;
+  let fileCount = 0;
+
+  for (const relPath of BACKUP_SECTION_FILES) {
+    try {
+      const fullPath = getCompanyFile(companyId, relPath);
+      if (!fs.existsSync(fullPath)) continue;
+      const data = loadJson<unknown>(fullPath, null);
+      if (data === null) continue;
+      files[relPath] = data;
+      fileCount += 1;
+      if (Array.isArray(data)) {
+        totalRecords += data.length;
+      } else if (typeof data === 'object') {
+        totalRecords += 1;
+      }
+    } catch {
+      // Skip unreadable file
+    }
+  }
+
+  res.json({
+    ok: true,
+    format: 'cistek-backup-v1',
+    exportedAt: new Date().toISOString(),
+    host: os.hostname(),
+    appVersion: getAppPackageVersion(),
+    companyId,
+    company: comp,
+    users,
+    files,
+    stats: { fileCount, totalRecords },
+  });
+});
+
+app.post('/api/backup/restore', requireAdmin, (req: AuthedRequest, res) => {
+  const companyId = req.auth!.companyId;
+  const username = req.auth!.username!;
+  const role = req.auth!.role!;
+  const body = req.body as {
+    format?: string;
+    company?: Record<string, unknown> | null;
+    users?: unknown[];
+    files?: Record<string, unknown>;
+  };
+
+  if (!body || body.format !== 'cistek-backup-v1') {
+    res.status(400).json({ error: 'Formato de respaldo no válido.' });
+    return;
+  }
+
+  const incomingFiles =
+    body.files && typeof body.files === 'object' && !Array.isArray(body.files)
+      ? body.files
+      : {};
+
+  for (const relPath of Object.keys(incomingFiles)) {
+    if (!BACKUP_SECTION_FILES.has(relPath)) {
+      res.status(400).json({ error: `Archivo de respaldo no permitido: ${relPath}` });
+      return;
+    }
+  }
+
+  // Save a safety copy of current state before overwriting
+  const preRestoreName = `.pre_restore_${Date.now()}.json`;
+  const preRestorePath = getCompanyFile(companyId, `logs/${preRestoreName}`);
+  try {
+    const prevFiles: Record<string, unknown> = {};
+    for (const relPath of BACKUP_SECTION_FILES) {
+      const fp = getCompanyFile(companyId, relPath);
+      if (fs.existsSync(fp)) prevFiles[relPath] = loadJson<unknown>(fp, null);
+    }
+    saveJson(preRestorePath, {
+      format: 'cistek-backup-v1',
+      exportedAt: new Date().toISOString(),
+      companyId,
+      company: loadCompanies().find((c) => c.id === companyId) || null,
+      users: loadCompanyUsers(companyId),
+      files: prevFiles,
+    });
+  } catch {
+    // Continue even if safety snapshot fails
+  }
+
+  if (body.company && typeof body.company === 'object' && !Array.isArray(body.company)) {
+    const companies = loadCompanies();
+    const idx = companies.findIndex((c) => c.id === companyId);
+    if (idx >= 0) {
+      const current = companies[idx];
+      const src = body.company as Partial<CompanyRecord>;
+      companies[idx] = {
+        ...current,
+        nombre: typeof src.nombre === 'string' && src.nombre.trim() ? src.nombre.trim() : current.nombre,
+        rfc: typeof src.rfc === 'string' ? src.rfc : current.rfc,
+        fiscal: src.fiscal && typeof src.fiscal === 'object' ? src.fiscal : current.fiscal,
+        correo: typeof src.correo === 'string' && src.correo.trim() ? src.correo.trim() : current.correo,
+        // Never allow non-master restores to alter billing/license status or modules
+        vencimiento: companyId === 'master' && role === 'creador' && typeof src.vencimiento === 'string' ? src.vencimiento : current.vencimiento,
+        status: companyId === 'master' && role === 'creador' && (src.status === 'activo' || src.status === 'inactivo') ? src.status : current.status,
+      };
+      saveCompanies(companies);
+    }
+  }
+
+  let restoredUsers = 0;
+  if (Array.isArray(body.users)) {
+    const canRestoreCreator = companyId === 'master' && role === 'creador';
+    for (const rawUser of body.users) {
+      if (!rawUser || typeof rawUser !== 'object' || Array.isArray(rawUser)) continue;
+      const u = rawUser as Partial<UserRecord>;
+      if (typeof u.nombre !== 'string' || !u.nombre.trim()) continue;
+      if (typeof u.passwordHash !== 'string' || !u.passwordHash.trim()) continue;
+      const safeRole: UserRole =
+        u.role === 'creador'
+          ? canRestoreCreator
+            ? 'creador'
+            : 'admin'
+          : u.role === 'admin' || u.role === 'usuario/ventas' || u.role === 'user'
+          ? u.role
+          : 'user';
+      const normalizedUser: UserRecord = {
+        id: typeof u.id === 'string' && u.id.trim() ? u.id : `usr_${Date.now()}_${restoredUsers}`,
+        nombre: u.nombre.trim(),
+        nombreCompleto: typeof u.nombreCompleto === 'string' ? u.nombreCompleto : undefined,
+        correo: typeof u.correo === 'string' ? u.correo.trim() : '',
+        passwordHash: u.passwordHash,
+        role: safeRole,
+        telefono: typeof u.telefono === 'string' ? u.telefono : undefined,
+        direccion: typeof u.direccion === 'string' ? u.direccion : undefined,
+        status: u.status === 'baja' ? 'baja' : 'activo',
+        modulos: u.modulos && typeof u.modulos === 'object' ? u.modulos : {
+          archivos: false,
+          punto_venta: false,
+          restaurante: false,
+          contabilidad: false,
+          configuracion: false,
+        },
+        notas: Array.isArray(u.notas) ? u.notas : [],
+        prefs: u.prefs && typeof u.prefs === 'object' ? u.prefs : {},
+      };
+      saveUser(companyId, normalizedUser);
+      restoredUsers += 1;
+    }
+  }
+
+  let restoredFiles = 0;
+  for (const [relPath, data] of Object.entries(incomingFiles)) {
+    if (data === null || data === undefined) continue;
+    saveJson(getCompanyFile(companyId, relPath), data);
+    restoredFiles += 1;
+  }
+
+  appendAudit(
+    companyId,
+    username,
+    'Restauración de Respaldo',
+    `Restauró ${restoredFiles} archivo(s) y ${restoredUsers} usuario(s). Copia previa: ${preRestoreName}`
+  );
+  broadcastToCompany(companyId, 'backup_restaurado', {
+    restoredBy: username,
+    restoredAt: new Date().toISOString(),
+  });
+
+  res.json({
+    ok: true,
+    restoredFiles,
+    restoredUsers,
+    preRestoreBackup: preRestoreName,
+  });
+});
+
+// ==========================================
 // CHAT
 // ==========================================
 app.get('/api/chat/history', requireUserAuth, (req: AuthedRequest, res) => {
@@ -2337,11 +3178,16 @@ app.get('/api/chat/history', requireUserAuth, (req: AuthedRequest, res) => {
   const limit = 20;
 
   const history = loadJson<ChatMessage[]>(getCompanyFile(companyId, 'chat_logs/memoria.json'), []);
-  const msgs = history.filter((m) => {
-    if ((m.oculto_para || []).includes(username)) return false;
-    if (conv === 'GENERAL') return m.destino === 'GENERAL';
-    return (m.emisor === username && m.destino === conv) || (m.emisor === conv && m.destino === username);
-  });
+  const msgs = history
+    .filter((m) => {
+      if ((m.oculto_para || []).some((u) => sameUser(u, username))) return false;
+      if (conv === 'GENERAL') return m.destino === 'GENERAL';
+      return (
+        (sameUser(m.emisor, username) && sameUser(m.destino, conv)) ||
+        (sameUser(m.emisor, conv) && sameUser(m.destino, username))
+      );
+    })
+    .map((m) => filterChatMessageForUser(m, username));
   const total = msgs.length;
   const sliceStart = Math.max(0, total - offset - limit);
   const sliceEnd = Math.max(0, total - offset);
@@ -2351,20 +3197,35 @@ app.get('/api/chat/history', requireUserAuth, (req: AuthedRequest, res) => {
 app.post('/api/chat/send', requireUserAuth, (req: AuthedRequest, res) => {
   const companyId = req.auth!.companyId;
   const username = req.auth!.username!;
-  const { destino, mensaje, tipo, audioUrl } = req.body as {
+  const { destino, mensaje, tipo, audioUrl, clientTxId, enableAi } = req.body as {
     destino?: string;
     mensaje?: string;
     tipo?: 'text' | 'audio';
     audioUrl?: string;
+    clientTxId?: string;
+    enableAi?: boolean;
   };
   if (!destino || (!mensaje?.trim() && !audioUrl)) {
     res.status(400).json({ error: 'Mensaje vacío' });
     return;
   }
 
+  const p = getCompanyFile(companyId, 'chat_logs/memoria.json');
+  const history = loadJson<ChatMessage[]>(p, []);
+  if (clientTxId) {
+    const existing = history.find(
+      (m) => m.clientTxId === clientTxId && sameUser(m.emisor, username)
+    );
+    if (existing) {
+      res.json(filterChatMessageForUser(existing, username));
+      return;
+    }
+  }
+
   const now = new Date();
   const msg: ChatMessage = {
     id: `${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+    clientTxId: clientTxId?.trim() || undefined,
     ts: Math.floor(Date.now() / 1000),
     emisor: username,
     destino,
@@ -2377,12 +3238,74 @@ app.post('/api/chat/send', requireUserAuth, (req: AuthedRequest, res) => {
     oculto_para: [],
   };
 
-  const p = getCompanyFile(companyId, 'chat_logs/memoria.json');
-  const history = loadJson<ChatMessage[]>(p, []);
   history.push(msg);
   saveJson(p, history);
-  broadcastToCompany(companyId, 'recibir_mensaje_chat', msg);
+  broadcastChatEventFiltered(companyId, 'recibir_mensaje_chat', msg);
   res.json(msg);
+
+  const trimmed = msg.mensaje.trim();
+  if (
+    msg.tipo === 'text' &&
+    enableAi !== false &&
+    trimmed.length >= 8 &&
+    trimmed.split(/\s+/).length >= 2
+  ) {
+    void applyAiChatPlanForMessage(companyId, msg.id).catch((err: unknown) => {
+      const code = (err as { code?: string })?.code;
+      const noticeKey = `${companyId}:${username}:${code === 'NO_GEMINI_KEY' ? 'nokey' : 'err'}`;
+      const last = aiNoticeSentAt.get(noticeKey) || 0;
+      const cooldownMs = code === 'NO_GEMINI_KEY' ? 30 * 60_000 : 60_000;
+      if (Date.now() - last > cooldownMs) {
+        aiNoticeSentAt.set(noticeKey, Date.now());
+        broadcastToUser(companyId, username, 'chat_ia_aviso', {
+          message:
+            code === 'NO_GEMINI_KEY'
+              ? 'El planificador automático de chat con IA no está disponible en este servidor.'
+              : 'No se pudo analizar el mensaje con IA en este momento.',
+        });
+      }
+    });
+  }
+});
+
+app.post('/api/chat/analyze-message', requireUserAuth, async (req: AuthedRequest, res) => {
+  const companyId = req.auth!.companyId;
+  const username = req.auth!.username!;
+  const { messageId } = req.body as { messageId?: string };
+  if (!messageId?.trim()) {
+    res.status(400).json({ error: 'messageId requerido' });
+    return;
+  }
+
+  const history = loadJson<ChatMessage[]>(getCompanyFile(companyId, 'chat_logs/memoria.json'), []);
+  const target = history.find((m) => m.id === messageId.trim());
+  if (!target) {
+    res.status(404).json({ error: 'Mensaje no encontrado' });
+    return;
+  }
+  if (!canUserSeeChatMessage(target, username)) {
+    res.status(403).json({ error: 'No tienes acceso a este mensaje' });
+    return;
+  }
+
+  try {
+    const result = await applyAiChatPlanForMessage(companyId, target.id);
+    res.json({
+      ok: true,
+      actions: result.actions,
+      gymOnlyMode: result.gymOnlyMode,
+      message: filterChatMessageForUser(result.message, username),
+    });
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code;
+    if (code === 'NO_GEMINI_KEY') {
+      res.status(503).json({ error: 'El planificador IA no está disponible en este servidor.' });
+      return;
+    }
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'No se pudo analizar el mensaje con IA.',
+    });
+  }
 });
 
 app.post('/api/chat/read', requireUserAuth, (req: AuthedRequest, res) => {
@@ -2425,10 +3348,14 @@ app.delete('/api/chat/message/:id', requireUserAuth, (req: AuthedRequest, res) =
     res.status(403).json({ error: 'Solo puedes eliminar tus propios mensajes' });
     return;
   }
-  const conv = target.destino === 'GENERAL' ? 'GENERAL' : target.destino;
   const updated = history.filter((m) => m.id !== req.params.id);
   saveJson(p, updated);
-  broadcastToCompany(companyId, 'fuerza_recarga_chat', { conversacion: conv });
+  if (target.destino === 'GENERAL') {
+    broadcastToCompany(companyId, 'fuerza_recarga_chat', { conversacion: 'GENERAL' });
+  } else {
+    broadcastToUser(companyId, target.emisor, 'fuerza_recarga_chat', { conversacion: target.destino });
+    broadcastToUser(companyId, target.destino, 'fuerza_recarga_chat', { conversacion: target.emisor });
+  }
   res.json({ ok: true });
 });
 
@@ -2474,58 +3401,84 @@ app.post('/api/chat/clear-general', requireAdmin, (req: AuthedRequest, res) => {
 app.post('/api/calendar', requireUserAuth, (req: AuthedRequest, res) => {
   const companyId = req.auth!.companyId;
   const username = req.auth!.username!;
-  const { fecha_hora, descripcion, usuarios_asignados, sonido } = req.body as Partial<CalendarEvent>;
+  const { fecha_hora, descripcion, usuarios_asignados, sonido, clientTxId } =
+    req.body as Partial<CalendarEvent>;
   if (!fecha_hora || !descripcion?.trim()) {
     res.status(400).json({ error: 'Fecha y descripción requeridas' });
     return;
   }
   const p = getCompanyFile(companyId, 'scheduled/prog.json');
   const events = loadJson<CalendarEvent[]>(p, []);
+  if (clientTxId && events.some((e) => e.clientTxId === clientTxId)) {
+    res.json(events.filter((e) => canUserSeeCalendarEvent(e, username)));
+    return;
+  }
   events.push({
-    id: `${Date.now()}`,
+    id: `${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+    clientTxId: clientTxId?.trim() || undefined,
     fecha_hora,
     descripcion: descripcion.trim(),
-    usuarios_asignados: usuarios_asignados || ['GENERAL'],
+    usuarios_asignados:
+      usuarios_asignados && usuarios_asignados.length > 0 ? usuarios_asignados : [username],
     completada: false,
     creado_por: username,
     sonido: sonido || 'calendario_campana',
     notificado: false,
   });
   saveJson(p, events);
-  broadcastToCompany(companyId, 'actualizar_calendario', events);
-  res.json(events);
+  broadcastCalendarFiltered(companyId, events);
+  res.json(events.filter((e) => canUserSeeCalendarEvent(e, username)));
 });
 
 app.patch('/api/calendar/:id', requireUserAuth, (req: AuthedRequest, res) => {
   const companyId = req.auth!.companyId;
-  const { fecha_hora, descripcion, completada, sonido, usuarios_asignados } = req.body as Partial<CalendarEvent>;
+  const username = req.auth!.username!;
+  const { fecha_hora, descripcion, completada, sonido, usuarios_asignados } =
+    req.body as Partial<CalendarEvent>;
   const p = getCompanyFile(companyId, 'scheduled/prog.json');
   const events = loadJson<CalendarEvent[]>(p, []);
   const target = events.find((e) => e.id === req.params.id);
-  if (target) {
-    if (fecha_hora !== undefined) {
-      target.fecha_hora = fecha_hora;
-      target.notificado = false;
-    }
-    if (descripcion !== undefined) target.descripcion = descripcion.trim();
-    if (completada !== undefined) target.completada = completada;
-    if (sonido !== undefined) target.sonido = sonido;
-    if (usuarios_asignados !== undefined && usuarios_asignados.length > 0) {
-      target.usuarios_asignados = usuarios_asignados;
-    }
-    saveJson(p, events);
-    broadcastToCompany(companyId, 'actualizar_calendario', events);
+  if (!target) {
+    res.status(404).json({ error: 'Evento no encontrado' });
+    return;
   }
-  res.json(events);
+  if (!canUserSeeCalendarEvent(target, username)) {
+    res.status(403).json({ error: 'No tienes acceso a este evento privado' });
+    return;
+  }
+  if (fecha_hora !== undefined) {
+    target.fecha_hora = fecha_hora;
+    target.notificado = false;
+  }
+  if (descripcion !== undefined) target.descripcion = descripcion.trim();
+  if (completada !== undefined) target.completada = completada;
+  if (sonido !== undefined) target.sonido = sonido;
+  if (usuarios_asignados !== undefined && usuarios_asignados.length > 0) {
+    target.usuarios_asignados = usuarios_asignados;
+  }
+  saveJson(p, events);
+  broadcastCalendarFiltered(companyId, events);
+  res.json(events.filter((e) => canUserSeeCalendarEvent(e, username)));
 });
 
 app.delete('/api/calendar/:id', requireUserAuth, (req: AuthedRequest, res) => {
   const companyId = req.auth!.companyId;
+  const username = req.auth!.username!;
   const p = getCompanyFile(companyId, 'scheduled/prog.json');
-  const events = loadJson<CalendarEvent[]>(p, []).filter((e) => e.id !== req.params.id);
+  const all = loadJson<CalendarEvent[]>(p, []);
+  const target = all.find((e) => e.id === req.params.id);
+  if (!target) {
+    res.status(404).json({ error: 'Evento no encontrado' });
+    return;
+  }
+  if (!canUserSeeCalendarEvent(target, username)) {
+    res.status(403).json({ error: 'No tienes acceso a este evento privado' });
+    return;
+  }
+  const events = all.filter((e) => e.id !== req.params.id);
   saveJson(p, events);
-  broadcastToCompany(companyId, 'actualizar_calendario', events);
-  res.json(events);
+  broadcastCalendarFiltered(companyId, events);
+  res.json(events.filter((e) => canUserSeeCalendarEvent(e, username)));
 });
 
 // ==========================================
@@ -5122,12 +6075,12 @@ setInterval(() => {
         if (!ev.completada && !ev.notificado && ev.fecha_hora && ev.fecha_hora.slice(0, 16) === currentKey) {
           ev.notificado = true;
           changed = true;
-          broadcastToCompany(comp.id, 'recibir_alerta_calendario', ev);
+          broadcastCalendarAlarmFiltered(comp.id, ev);
         }
       }
       if (changed) {
         saveJson(calPath, events);
-        broadcastToCompany(comp.id, 'actualizar_calendario', events);
+        broadcastCalendarFiltered(comp.id, events);
       }
     }
   } catch {

@@ -361,6 +361,15 @@ public class CistekUpdaterPlugin extends Plugin {
                     conn.setConnectTimeout(20000);
                     conn.setReadTimeout(60000);
                     conn.setRequestProperty("Accept", "application/vnd.android.package-archive");
+                    conn.setRequestProperty("User-Agent", "CISTek-ERP-Android-Updater");
+                    String reqHost = current.getHost() != null ? current.getHost().toLowerCase(Locale.ROOT) : "";
+                    if (reqHost.endsWith(".ngrok-free.dev")
+                        || reqHost.endsWith(".ngrok-free.app")
+                        || reqHost.endsWith(".ngrok.dev")
+                        || reqHost.endsWith(".ngrok.app")
+                        || reqHost.endsWith(".ngrok.io")) {
+                        conn.setRequestProperty("ngrok-skip-browser-warning", "true");
+                    }
                     status = conn.getResponseCode();
                     if (status >= 300 && status < 400) {
                         String loc = conn.getHeaderField("Location");

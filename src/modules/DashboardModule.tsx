@@ -11,6 +11,7 @@ import {
   Paperclip,
   Pin,
   Plus,
+  Sparkles,
   StickyNote,
   Trash2,
   Volume2,
@@ -38,6 +39,7 @@ interface DashboardModuleProps {
   notas: PostItNote[];
   prefs: UserPreferences;
   onLocalAlertAdd?: (al: AlertItem) => void;
+  onLocalNoteAdd?: (note: PostItNote) => void;
   notify: (title: string, msg: string) => void;
 }
 
@@ -57,6 +59,7 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
   notas,
   prefs,
   onLocalAlertAdd,
+  onLocalNoteAdd,
   notify,
 }) => {
   const isAdmin = role === 'admin' || role === 'creador';
@@ -245,15 +248,53 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
   const handleAddNote = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!noteTitle.trim() || !noteBody.trim()) return;
+    const asunto = noteTitle.trim();
+    const info = noteBody.trim();
+    const clientTxId = makeClientTxId('note');
+    const queueOffline = () => {
+      const nowD = new Date();
+      enqueueOfflineOp({
+        clientTxId,
+        companyId,
+        kind: 'note',
+        endpoint: '/api/notes',
+        method: 'POST',
+        payload: { asunto, info },
+        summary: `Post-it: ${asunto}`,
+        total: 0,
+        registradoPor: username,
+        createdAtIso: nowD.toISOString(),
+      });
+      onLocalNoteAdd?.({
+        id: clientTxId,
+        clientTxId,
+        asunto,
+        info,
+        fecha: nowD.toLocaleString('es-MX'),
+      });
+      setNoteTitle('');
+      setNoteBody('');
+      notify('Nota Guardada Offline', 'Tu post-it se sincronizará cuando regrese el servidor.');
+    };
+
+    if (!navigator.onLine) {
+      queueOffline();
+      return;
+    }
+
     try {
       await apiRequest('/api/notes', {
         method: 'POST',
-        body: JSON.stringify({ asunto: noteTitle, info: noteBody }),
+        body: JSON.stringify({ asunto, info, clientTxId }),
       });
       setNoteTitle('');
       setNoteBody('');
     } catch (err) {
-      notify('Error', (err as Error).message);
+      if (isOfflineNetworkError(err)) {
+        queueOffline();
+      } else {
+        notify('Error', (err as Error).message);
+      }
     }
   };
 
@@ -270,8 +311,8 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
     }
     const destLower = (a.destinatarios || []).map((d) => d.toLowerCase());
     const isDest = destLower.includes(username.toLowerCase()) || destLower.includes('general');
-    const isEmisor = a.emisor === username;
-    return isDest || isEmisor || isAdmin;
+    const isEmisor = a.emisor.toLowerCase() === username.toLowerCase();
+    return isDest || isEmisor;
   });
 
   const is24h = prefs.formato_hora === '24';
@@ -285,8 +326,9 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
 
   const renderAlertCard = (a: AlertItem) => {
     const destLower = (a.destinatarios || []).map((d) => d.toLowerCase());
-    const isDest = destLower.includes(username.toLowerCase()) || destLower.includes('general');
-    const isEmisor = a.emisor === username;
+    const isGeneral = destLower.includes('general');
+    const isDest = destLower.includes(username.toLowerCase()) || isGeneral;
+    const isEmisor = a.emisor.toLowerCase() === username.toLowerCase();
     const priColor =
       a.prioridad === 'Alta'
         ? 'text-red-600 dark:text-red-400'
@@ -345,6 +387,20 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
           <span className="font-mono tabular-nums">
             {a.fecha_creacion} {a.hora}
           </span>
+          {a.fecha_limite && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono font-semibold text-amber-600 tabular-nums dark:text-amber-400">
+                Vence: {a.fecha_limite}
+              </span>
+            </>
+          )}
+          {a.origen_ia && (
+            <span className="inline-flex items-center gap-0.5 rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300">
+              <Sparkles className="h-2.5 w-2.5" />
+              IA
+            </span>
+          )}
         </div>
 
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
@@ -388,7 +444,7 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
                 <span>Finalizar</span>
               </button>
             )}
-            {(isEmisor || isAdmin) && !a.atendido && (
+            {(isEmisor || (isGeneral && isAdmin)) && !a.atendido && (
               <>
                 <button
                   type="button"
@@ -431,9 +487,18 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
         </button>
       </div>
       <p className="mt-2 whitespace-pre-wrap text-sm">{n.info}</p>
-      <p className="mt-2 text-right font-mono text-[11px] text-amber-800/70 tabular-nums dark:text-amber-300/70">
-        {n.fecha}
-      </p>
+      <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-amber-800/75 dark:text-amber-300/75">
+        <span className="inline-flex items-center gap-1.5 truncate">
+          {n.creado_por && <span>De: {n.creado_por}</span>}
+          {n.origen_ia && (
+            <span className="inline-flex items-center gap-0.5 rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300">
+              <Sparkles className="h-2.5 w-2.5" />
+              IA
+            </span>
+          )}
+        </span>
+        <span className="shrink-0 font-mono tabular-nums">{n.fecha}</span>
+      </div>
     </div>
   );
 

@@ -1,6 +1,6 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { apiRequest, getAuthToken } from './api';
-import { buildApiUrl, isElectronApp, isNativeCapacitorApp } from './serverConnection';
+import { buildApiUrl, getTunnelHeaders, isElectronApp, isNativeCapacitorApp } from './serverConnection';
 
 export type ReleasePlatform = 'windows' | 'android' | 'web';
 export type ReleaseVariant = 'setup' | 'portable' | 'apk' | 'web-bundle';
@@ -334,6 +334,9 @@ export function uploadSystemRelease(opts: UploadReleaseOptions): Promise<{
     const token = getAuthToken();
     if (token) {
       xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    }
+    for (const [k, v] of Object.entries(getTunnelHeaders(url))) {
+      xhr.setRequestHeader(k, v);
     }
 
     xhr.upload.onprogress = (ev) => {

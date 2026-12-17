@@ -25,6 +25,7 @@ import {
   discoverLanServers,
   getCustomServerBaseUrl,
   getEffectiveServerOrigin,
+  getTunnelHeaders,
   isElectronApp,
   isNativeCapacitorApp,
   isNativeCapacitorLocalOrigin,
@@ -275,7 +276,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated }) => 
     }
 
     if (!isNativeCapacitorApp()) {
-      fetch(`${getEffectiveServerOrigin()}/api/server-info`)
+      const origin = getEffectiveServerOrigin();
+      fetch(`${origin}/api/server-info`, { headers: getTunnelHeaders(origin) })
         .then((r) =>
           r.ok && (r.headers.get('content-type') || '').includes('application/json') ? r.json() : null
         )
@@ -378,11 +380,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated }) => 
         throw new Error(MISSING_ANDROID_SERVER_MSG);
       }
       const { accessToken } = await googleSignIn();
-      const rawRes = await fetch(buildApiUrl('/api/auth/google-login'), {
+      const googleLoginUrl = buildApiUrl('/api/auth/google-login');
+      const rawRes = await fetch(googleLoginUrl, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${accessToken}`,
+          ...getTunnelHeaders(googleLoginUrl),
         },
         body: JSON.stringify({ companyId: connectedCompany?.id }),
       });
@@ -618,11 +622,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated }) => 
     setSuccess('');
     setSubmitting(true);
     try {
-      const rawRes = await fetch(buildApiUrl('/api/auth/google-complete-setup'), {
+      const googleSetupUrl = buildApiUrl('/api/auth/google-complete-setup');
+      const rawRes = await fetch(googleSetupUrl, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${setupToken}`,
+          ...getTunnelHeaders(googleSetupUrl),
         },
         body: JSON.stringify({
           companyName: setupCompanyName,
@@ -1544,7 +1550,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated }) => 
               const next = !serverOpen;
               setServerOpen(next);
               if (next && !isNativeCapacitorLocalOrigin()) {
-                fetch(`${getEffectiveServerOrigin()}/api/server-info`)
+                const origin = getEffectiveServerOrigin();
+                fetch(`${origin}/api/server-info`, { headers: getTunnelHeaders(origin) })
                   .then((r) =>
                     r.ok && (r.headers.get('content-type') || '').includes('application/json')
                       ? r.json()

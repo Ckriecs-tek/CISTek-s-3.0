@@ -1,13 +1,17 @@
 import React, { useMemo, useState } from 'react';
-import { Check, ChevronLeft, ChevronRight, Edit3, Plus, Trash2, Volume2, X } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Edit3, Plus, Sparkles, Trash2, Volume2, X } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { enqueueOfflineOp, isOfflineNetworkError, makeClientTxId } from '../lib/offlineSync';
 import { DEFAULT_CALENDAR_SOUND_ID, SOUND_CATALOG, playCatalogSound } from '../lib/soundCatalog';
 import type { CalendarEvent, UserPreferences, UserRole } from '../types/erp';
 
 interface CalendarModuleProps {
+  companyId?: string;
+  username?: string;
   events: CalendarEvent[];
   users?: Array<{ nombre: string; correo: string; role: UserRole }>;
   prefs?: UserPreferences;
+  onLocalEventAdd?: (ev: CalendarEvent) => void;
   notify: (title: string, msg: string) => void;
 }
 
@@ -18,9 +22,12 @@ const MONTH_NAMES = [
 const WEEKDAYS = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
 
 export const CalendarModule: React.FC<CalendarModuleProps> = ({
+  companyId,
+  username,
   events,
   users = [],
   prefs,
+  onLocalEventAdd,
   notify,
 }) => {
   const [cursor, setCursor] = useState(() => {
@@ -96,31 +103,81 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({
   const saveEvent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!fecha || !hora || !desc.trim()) return;
-    try {
-      if (editId) {
+    const fechaHora = `${fecha} ${hora}`;
+    const descripcion = desc.trim();
+
+    if (editId) {
+      try {
         await apiRequest(`/api/calendar/${editId}`, {
           method: 'PATCH',
           body: JSON.stringify({
-            fecha_hora: `${fecha} ${hora}`,
-            descripcion: desc,
+            fecha_hora: fechaHora,
+            descripcion,
             sonido,
             usuarios_asignados: destinatarios,
           }),
         });
-      } else {
-        await apiRequest('/api/calendar', {
-          method: 'POST',
-          body: JSON.stringify({
-            fecha_hora: `${fecha} ${hora}`,
-            descripcion: desc,
-            sonido,
-            usuarios_asignados: destinatarios,
-          }),
-        });
+        setFormOpen(false);
+        notify('Calendario', 'Evento y alarma guardados con sonido.');
+      } catch (err) {
+        notify('Error', (err as Error).message);
       }
+      return;
+    }
+
+    const clientTxId = makeClientTxId('cal');
+    const queueOffline = () => {
+      if (!companyId) return false;
+      enqueueOfflineOp({
+        clientTxId,
+        companyId,
+        kind: 'calendar',
+        endpoint: '/api/calendar',
+        method: 'POST',
+        payload: {
+          fecha_hora: fechaHora,
+          descripcion,
+          sonido,
+          usuarios_asignados: destinatarios,
+        },
+        summary: `Calendario: ${descripcion}`,
+        total: 0,
+        registradoPor: username || 'Usuario',
+        createdAtIso: new Date().toISOString(),
+      });
+      onLocalEventAdd?.({
+        id: clientTxId,
+        clientTxId,
+        fecha_hora: fechaHora,
+        descripcion,
+        usuarios_asignados: destinatarios,
+        completada: false,
+        creado_por: username || 'Usuario',
+        sonido,
+        notificado: false,
+      });
+      setFormOpen(false);
+      notify('Evento Guardado Offline', 'Se sincronizará automáticamente al volver el servidor.');
+      return true;
+    };
+
+    if (!navigator.onLine && queueOffline()) return;
+
+    try {
+      await apiRequest('/api/calendar', {
+        method: 'POST',
+        body: JSON.stringify({
+          fecha_hora: fechaHora,
+          descripcion,
+          sonido,
+          usuarios_asignados: destinatarios,
+          clientTxId,
+        }),
+      });
       setFormOpen(false);
       notify('Calendario', 'Evento y alarma guardados con sonido.');
     } catch (err) {
+      if (isOfflineNetworkError(err) && queueOffline()) return;
       notify('Error', (err as Error).message);
     }
   };
@@ -357,9 +414,17 @@ export const CalendarModule: React.FC<CalendarModuleProps> = ({
       {actionEvent && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
           <div className="w-full max-w-sm space-y-2.5 rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
-            <h3 className="text-base font-bold text-slate-900 dark:text-white">
-              {actionEvent.descripcion}
-            </h3>
+            <div className="flex items-start justify-between gap-2">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                {actionEvent.descripcion}
+              </h3>
+              {actionEvent.origen_ia && (
+                <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300">
+                  <Sparkles className="h-2.5 w-2.5" />
+                  IA
+                </span>
+              )}
+            </div>
             <p className="pb-2 font-mono text-xs text-slate-500 tabular-nums">
               {actionEvent.fecha_hora} · Para: {(actionEvent.usuarios_asignados || ['GENERAL']).join(', ')}
             </p>

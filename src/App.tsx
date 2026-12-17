@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BellRing, Calculator, CalendarClock, CloudUpload, Coffee, MessageSquare, RefreshCw, Utensils, WifiOff, X } from 'lucide-react';
 import { apiRequest, buildUploadUrl, getAuthToken, setAuthToken, setCompanyToken } from './lib/api';
+import { getSignedInGoogleEmail, uploadCompanyBackupToCloud } from './lib/cloudBackup';
+import { hasConfiguredFirestore } from './lib/firebase';
 import { logoutGoogle } from './lib/googleAuth';
 import {
   dispatchSystemNotification,
@@ -17,7 +19,12 @@ import {
   loadBootstrapCache,
   saveBootstrapCache,
 } from './lib/offlineSync';
-import { buildWsUrl, isNativeCapacitorLocalOrigin } from './lib/serverConnection';
+import {
+  buildWsUrl,
+  getCustomServerBaseUrl,
+  isElectronApp,
+  isNativeCapacitorLocalOrigin,
+} from './lib/serverConnection';
 import {
   DEFAULT_CALENDAR_SOUND_ID,
   DEFAULT_NOTIF_DURATION_SEC,
@@ -88,6 +95,7 @@ export default function App() {
   const [wakeLockActive, setWakeLockActive] = useState(false);
   const [pendingOfflineCount, setPendingOfflineCount] = useState(0);
   const [syncingOffline, setSyncingOffline] = useState(false);
+  const [serverReachable, setServerReachable] = useState(true);
   const [latestUpdates, setLatestUpdates] = useState<LatestUpdatesResponse | null>(null);
   const [canManageUpdates, setCanManageUpdates] = useState(false);
 
@@ -97,6 +105,7 @@ export default function App() {
   const stateRef = useRef<BootstrapData | null>(null);
   const lastCompanyIdRef = useRef<string | null>(null);
   const prevOnlineRef = useRef<boolean>(isOnline);
+  const aiNoticeShownRef = useRef<boolean>(false);
 
   useEffect(() => {
     installAudioUnlockListener();
@@ -221,6 +230,7 @@ export default function App() {
     setLoadingBoot(true);
     try {
       const boot = await apiRequest<BootstrapData>('/api/bootstrap');
+      setServerReachable(true);
       saveBootstrapCache(boot.company.id, boot);
       lastCompanyIdRef.current = boot.company.id;
       setPendingOfflineCount(getOfflineQueue(boot.company.id).length);
@@ -238,6 +248,7 @@ export default function App() {
     } catch (err) {
       let cached: BootstrapData | null = null;
       if (isOfflineNetworkError(err)) {
+        setServerReachable(false);
         const rememberedRaw = (() => {
           try {
             return localStorage.getItem('cistek_remembered_company');
@@ -300,10 +311,62 @@ export default function App() {
   useEffect(() => {
     const becameOnline = !prevOnlineRef.current && isOnline;
     prevOnlineRef.current = isOnline;
-    if (token && isOnline && (becameOnline || pendingOfflineCount > 0) && state?.company?.id) {
+    if (token && isOnline && (becameOnline || (serverReachable && pendingOfflineCount > 0)) && state?.company?.id) {
       void syncPendingOperations();
     }
-  }, [isOnline, token, state?.company?.id, pendingOfflineCount, syncPendingOperations]);
+  }, [isOnline, serverReachable, token, state?.company?.id, pendingOfflineCount, syncPendingOperations]);
+
+  // Electron local server: upload backup to Google before quitting
+  useEffect(() => {
+    const desktop = window.cistekDesktop;
+    if (!desktop?.onBeforeQuitBackup || !desktop?.notifyBeforeQuitDone) return;
+    const unsubscribe = desktop.onBeforeQuitBackup(async () => {
+      try {
+        const curr = stateRef.current;
+        const canBackup =
+          curr &&
+          (curr.me.role === 'admin' || curr.me.role === 'creador') &&
+          hasConfiguredFirestore &&
+          navigator.onLine &&
+          !getCustomServerBaseUrl() &&
+          Boolean(getSignedInGoogleEmail());
+        if (canBackup && curr) {
+          await Promise.race([
+            uploadCompanyBackupToCloud(curr.company, curr.me.nombre).catch(() => null),
+            new Promise((resolve) => window.setTimeout(resolve, 5000)),
+          ]);
+        }
+      } finally {
+        desktop.notifyBeforeQuitDone?.();
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  // Electron local server: periodic automatic cloud backup every 10 minutes
+  const backupCompanyId = state?.company?.id;
+  const backupRole = state?.me?.role;
+  const backupUser = state?.me?.nombre;
+  useEffect(() => {
+    if (
+      !token ||
+      !backupCompanyId ||
+      !isElectronApp() ||
+      !hasConfiguredFirestore ||
+      Boolean(getCustomServerBaseUrl()) ||
+      (backupRole !== 'admin' && backupRole !== 'creador')
+    ) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      const curr = stateRef.current;
+      if (!curr || !navigator.onLine || !getSignedInGoogleEmail()) return;
+      void uploadCompanyBackupToCloud(curr.company, backupUser || curr.me.nombre).catch(() => {
+        // Silent retry on next interval
+      });
+    }, 10 * 60_000);
+    return () => window.clearInterval(timer);
+  }, [token, backupCompanyId, backupRole, backupUser]);
 
   // Client-side Calendar Alarm Backup Watcher (handles local/offline reminders seamlessly)
   useEffect(() => {
@@ -482,6 +545,13 @@ export default function App() {
                 }
                 return { ...prev, chatSidebar: nextSidebar, noLeidos: nextUnread };
               }
+              case 'chat_mensaje_actualizado': {
+                const updated = payload as ChatMessage;
+                return {
+                  ...prev,
+                  chatSidebar: prev.chatSidebar.map((m) => (m.id === updated.id ? updated : m)),
+                };
+              }
               default:
                 return prev;
             }
@@ -489,18 +559,32 @@ export default function App() {
 
           const currPrefs = stateRef.current?.me?.prefs;
           const myName = currentUserNameRef.current;
-          const myRole = stateRef.current?.me?.role;
-          const isAdmin = myRole === 'admin' || myRole === 'creador';
 
-          if (event === 'recibir_alerta_sonido') {
+          if (event === 'chat_mensaje_actualizado') {
+            const updated = payload as ChatMessage;
+            setIncomingChatMsgs((curr) => [...curr.slice(-40), updated]);
+          } else if (event === 'chat_ia_creado') {
+            const info = payload as { summary?: string; kind?: ToastItem['kind'] };
+            if (info?.summary) {
+              notify('Planificación IA', info.summary, info.kind || 'info');
+            }
+          } else if (event === 'chat_ia_aviso') {
+            const info = payload as { message?: string };
+            if (info?.message && !aiNoticeShownRef.current) {
+              aiNoticeShownRef.current = true;
+              notify('Chat IA', info.message, 'info');
+            }
+          } else if (event === 'backup_restaurado') {
+            notify('Respaldo Restaurado', 'Los datos de la empresa se actualizaron desde un respaldo.', 'info');
+            void loadBootstrap();
+          } else if (event === 'recibir_alerta_sonido') {
             const al = payload as AlertItem;
             const destLower = (al.destinatarios || []).map((d) => d.toLowerCase());
             const isForMe =
-              isAdmin ||
               !myName ||
               destLower.includes('general') ||
               destLower.includes(myName.toLowerCase()) ||
-              al.emisor === myName;
+              al.emisor.toLowerCase() === myName.toLowerCase();
             if (isForMe) {
               notify(`Alerta (${al.prioridad}) · ${al.emisor}`, al.asunto, 'alert');
               void dispatchSystemNotification({
@@ -604,6 +688,7 @@ export default function App() {
       };
 
       ws.onopen = () => {
+        setServerReachable(true);
         const companyId = lastCompanyIdRef.current;
         if (companyId && getOfflineQueue(companyId).length > 0 && navigator.onLine) {
           void syncPendingOperations();
@@ -620,6 +705,7 @@ export default function App() {
 
       ws.onclose = () => {
         if (!unmounted) {
+          setServerReachable(false);
           reconnectTimerRef.current = window.setTimeout(connect, 3000);
         }
       };
@@ -631,7 +717,7 @@ export default function App() {
       if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
       wsRef.current?.close();
     };
-  }, [token, notify, syncPendingOperations]);
+  }, [token, notify, syncPendingOperations, loadBootstrap]);
 
   const handleAuthenticated = (newToken: string, comp: PublicCompany, _user: PublicUser) => {
     lastCompanyIdRef.current = comp.id;
@@ -783,12 +869,14 @@ export default function App() {
 
       <main className="min-w-0 flex-1 overflow-y-auto px-3 py-4 pb-24 sm:px-6 sm:py-6 lg:pb-8">
         <UpdateBanner latestData={latestUpdates} onRefreshCheck={refreshLatestUpdates} />
-        {!isOnline && (
+        {(!isOnline || !serverReachable) && (
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs font-semibold text-amber-700 dark:text-amber-300">
             <div className="flex items-center gap-2">
               <WifiOff className="h-4 w-4 shrink-0" />
               <span>
-                Sin conexión a internet — modo offline activo: puedes seguir cobrando tickets, caja y abonos; se sincronizarán automáticamente al volver la señal.
+                {!isOnline
+                  ? 'Sin conexión a internet — modo offline activo: puedes seguir operando (ventas, caja, notas, calendario y chat); todo se enviará automáticamente al volver la señal.'
+                  : 'Servidor local temporalmente no disponible — tus cambios (ventas, notas, calendario y chat) se guardan en cola y se sincronizarán al reconectar.'}
               </span>
             </div>
             {pendingOfflineCount > 0 && (
@@ -799,7 +887,7 @@ export default function App() {
           </div>
         )}
 
-        {isOnline && pendingOfflineCount > 0 && (
+        {isOnline && serverReachable && pendingOfflineCount > 0 && (
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-500/40 bg-blue-500/10 px-4 py-2.5 text-xs font-semibold text-blue-700 dark:text-blue-300">
             <div className="flex items-center gap-2">
               <CloudUpload className="h-4 w-4 shrink-0" />
@@ -832,6 +920,11 @@ export default function App() {
             onLocalAlertAdd={(al) =>
               setState((prev) => (prev ? { ...prev, alertas: [...prev.alertas, al] } : prev))
             }
+            onLocalNoteAdd={(note) =>
+              setState((prev) =>
+                prev ? { ...prev, me: { ...prev.me, notas: [...(prev.me.notas || []), note] } } : prev
+              )
+            }
             notify={notify}
           />
         )}
@@ -862,9 +955,14 @@ export default function App() {
 
         {activeModule === 'calendario' && (
           <CalendarModule
+            companyId={company.id}
+            username={me.nombre}
             events={state.tareasCal}
             users={state.usuarios}
             prefs={me.prefs || {}}
+            onLocalEventAdd={(ev) =>
+              setState((prev) => (prev ? { ...prev, tareasCal: [...prev.tareasCal, ev] } : prev))
+            }
             notify={notify}
           />
         )}
@@ -1028,7 +1126,12 @@ export default function App() {
       <PreferencesModal
         open={prefsOpen}
         prefs={me.prefs || {}}
+        company={company}
+        username={me.nombre}
+        role={me.role}
         onSave={handleSavePrefs}
+        onBackupRestored={() => void loadBootstrap()}
+        notify={(title, msg) => notify(title, msg)}
         onClose={() => setPrefsOpen(false)}
       />
 
@@ -1058,6 +1161,19 @@ export default function App() {
         activeChat={activeChat}
         chatFontSize={me.prefs?.chat_size || 13}
         incomingMessages={incomingChatMsgs}
+        gymOnlyMode={Boolean(
+          me.modulos?.gimnasio_cliente ||
+            (me.role !== 'admin' &&
+              me.role !== 'creador' &&
+              me.modulos?.gimnasio_coach &&
+              !me.modulos?.punto_venta &&
+              !me.modulos?.restaurante &&
+              !me.modulos?.contabilidad) ||
+            (company.id !== 'master' &&
+              (company.modulos?.gimnasio || company.renta?.gimnasio?.activa) &&
+              !company.modulos?.punto_venta &&
+              !company.modulos?.restaurante)
+        )}
         onClose={() => setChatOpen(false)}
         onSelectChat={setActiveChat}
         onClearUnread={(conv) =>

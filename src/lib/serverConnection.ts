@@ -87,6 +87,29 @@ export function buildWsUrl(token: string): string {
   return `${wsProto}//${parsed.host}/ws?token=${encodeURIComponent(token)}`;
 }
 
+export function isNgrokUrl(rawUrl: string): boolean {
+  try {
+    const base =
+      typeof window !== 'undefined' && /^https?:$/i.test(window.location.protocol)
+        ? window.location.origin
+        : getEffectiveServerOrigin();
+    const host = new URL(rawUrl, base).hostname.toLowerCase();
+    return (
+      host.endsWith('.ngrok-free.dev') ||
+      host.endsWith('.ngrok-free.app') ||
+      host.endsWith('.ngrok.dev') ||
+      host.endsWith('.ngrok.app') ||
+      host.endsWith('.ngrok.io')
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function getTunnelHeaders(rawUrl: string): Record<string, string> {
+  return isNgrokUrl(rawUrl) ? { 'ngrok-skip-browser-warning': 'true' } : {};
+}
+
 export interface ServerTestResult {
   ok: boolean;
   origin: string;
@@ -209,7 +232,7 @@ export async function testServerConnection(rawUrl: string, timeoutMs = 8000): Pr
   try {
     const res = await fetch(`${parsed.origin}/api/server-info`, {
       method: 'GET',
-      headers: { Accept: 'application/json' },
+      headers: { Accept: 'application/json', ...getTunnelHeaders(parsed.origin) },
       signal: controller.signal,
     });
     const contentType = res.headers.get('content-type') || '';

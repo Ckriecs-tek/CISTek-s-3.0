@@ -2,7 +2,16 @@ import { apiRequest } from './api';
 import { syncTransactionToCloud } from './cloudMirror';
 import type { BootstrapData } from '../types/erp';
 
-export type OfflineOpKind = 'sale' | 'cash' | 'payment' | 'purchase' | 'quote' | 'alert';
+export type OfflineOpKind =
+  | 'sale'
+  | 'cash'
+  | 'payment'
+  | 'purchase'
+  | 'quote'
+  | 'alert'
+  | 'note'
+  | 'calendar'
+  | 'chat';
 
 export interface OfflineQueueItem {
   clientTxId: string;

@@ -28,6 +28,12 @@ let channelsInitialized = false;
 let nativeNotifSeq = 100;
 let cachedAndroidPermission: NotificationPermission = 'default';
 
+export interface DesktopSettings {
+  minimizeToTray: boolean;
+  autoStart: boolean;
+  backupOnQuit: boolean;
+}
+
 declare global {
   interface Window {
     cistekDesktop?: {
@@ -37,6 +43,11 @@ declare global {
       openExternal?: (url: string) => Promise<boolean> | void;
       getInfo?: () => Promise<{ serverUrl?: string; logPath?: string; dataDir?: string; version?: string }>;
       retryBoot?: () => void;
+      getDesktopSettings?: () => Promise<DesktopSettings>;
+      setDesktopSettings?: (partial: Partial<DesktopSettings>) => Promise<DesktopSettings>;
+      quitApp?: (opts?: { skipBackup?: boolean }) => Promise<{ ok: boolean }>;
+      onBeforeQuitBackup?: (callback: () => void) => () => void;
+      notifyBeforeQuitDone?: () => void;
     };
   }
 }

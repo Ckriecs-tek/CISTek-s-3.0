@@ -1,5 +1,6 @@
 import {
   buildApiUrl,
+  getTunnelHeaders,
   isNativeCapacitorLocalOrigin,
   MISSING_ANDROID_SERVER_MSG,
 } from './serverConnection';
@@ -41,9 +42,14 @@ export async function apiRequest<T>(
     mergedHeaders.set('Content-Type', 'application/json');
   }
 
+  const targetUrl = buildApiUrl(url);
+  for (const [k, v] of Object.entries(getTunnelHeaders(targetUrl))) {
+    if (!mergedHeaders.has(k)) mergedHeaders.set(k, v);
+  }
+
   let res: Response;
   try {
-    res = await fetch(buildApiUrl(url), {
+    res = await fetch(targetUrl, {
       ...rest,
       headers: mergedHeaders,
     });
