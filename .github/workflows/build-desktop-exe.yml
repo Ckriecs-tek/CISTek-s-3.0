@@ -39,11 +39,12 @@ jobs:
         run: npm install --no-save --legacy-peer-deps electron@36.9.5 electron-builder@26.18.1
 
       - name: Package Windows EXE (NSIS & Portable)
+        shell: bash
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
           ELECTRON_BUILDER_ALLOW_UNRESOLVED_DEPENDENCIES: 'true'
           DEBUG: electron-builder
-        run: npx electron-builder --config electron-builder.yml --win --x64 --publish never -c.electronVersion=36.9.5
+        run: npx electron-builder --config electron-builder.yml --win --x64 --publish never
 
       - name: List generated Windows installers
         shell: bash

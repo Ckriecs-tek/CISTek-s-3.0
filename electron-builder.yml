@@ -1,6 +1,7 @@
 appId: com.cistek.erp
 productName: CISTek ERP
 copyright: Copyright © 2026 CISTek
+electronVersion: "36.9.5"
 asar: true
 npmRebuild: false
 buildDependenciesFromSource: false
