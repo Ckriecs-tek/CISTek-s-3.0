@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Acceso Corporativo - CISTek</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    <style>
+        body { margin: 0; padding: 0; display: flex; justify-content: center; align-items: center; height: 100vh; background: #0b0f19; font-family: 'Segoe UI', sans-serif; color: #fff; }
+        .login-box { background: #1f2937; padding: 40px; border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); width: 100%; max-width: 350px; text-align: center; border: 1px solid rgba(255,255,255,0.05); position: relative;}
+        
+        .brand-logo-container { text-align: center; margin-bottom: 25px; min-height: 85px; display: flex; justify-content: center; align-items: center; }
+        .brand-logo-container img { max-width: 180px; max-height: 85px; object-fit: contain; filter: drop-shadow(0px 4px 6px rgba(0,0,0,0.3)); }
+
+        input, select { width: 100%; padding: 12px; margin-bottom: 15px; border-radius: 8px; border: 1px solid #444; background: rgba(0,0,0,0.3); color: white; box-sizing: border-box; font-size: 14px; transition: 0.2s;}
+        input:focus, select:focus { border-color: #3b82f6; outline: none; background: rgba(0,0,0,0.5); }
+        
+        .btn { width: 100%; padding: 12px; background: #3b82f6; color: white; border: none; border-radius: 8px; font-weight: bold; font-size: 15px; cursor: pointer; transition: 0.2s; }
+        .btn:hover { background: #2563eb; transform: translateY(-1px); }
+        .error { color: #e74c3c; font-size: 12px; margin-bottom: 15px; background: rgba(231, 76, 60, 0.1); padding: 8px; border-radius: 6px; border: 1px solid rgba(231, 76, 60, 0.3);}
+        .success { color: #2ecc71; font-size: 12px; margin-bottom: 15px; background: rgba(46, 204, 113, 0.1); padding: 8px; border-radius: 6px; border: 1px solid rgba(46, 204, 113, 0.3);}
+        
+        .link-text { font-size:12px; color:#3b82f6; cursor:pointer; text-decoration:none; margin-top:15px; display:inline-block; transition: 0.2s;}
+        .link-text:hover { color: #fff; text-decoration:underline; }
+
+        /* Estilo para el scroll del formulario de Nueva Empresa */
+        .scroll-form::-webkit-scrollbar { width: 6px; }
+        .scroll-form::-webkit-scrollbar-track { background: rgba(0,0,0,0.1); border-radius: 10px; }
+        .scroll-form::-webkit-scrollbar-thumb { background: #444; border-radius: 10px; }
+        .scroll-form::-webkit-scrollbar-thumb:hover { background: #e67e22; }
+    </style>
+</head>
+<body>
+    <div class="login-box">
+        
+        <div class="brand-logo-container">
+            {% if sys and sys.logo %}
+                <!-- Prioridad 1: Intenta cargar el de la empresa. -->
+                <img src="/static/logos/{{ sys.logo }}" alt="Logo Empresa" onerror="this.onerror=null; this.src='/static/logos/logo.png'; setTimeout(() => { if(this.naturalWidth === 0) { this.style.display='none'; document.getElementById('fb-logo').style.display='flex'; } }, 200);">
+            {% else %}
+                <!-- Prioridad 2: Buscar el logo maestro por defecto de CISTek -->
+                <img src="/static/logos/logo.png" alt="CISTek Logo" onerror="this.onerror=null; this.src='/static/logo.png'; setTimeout(() => { if(this.naturalWidth === 0) { this.style.display='none'; document.getElementById('fb-logo').style.display='flex'; } }, 200);">
+            {% endif %}
+            
+            <!-- Prioridad 3: Escudo Visual en Código Puro -->
+            <div id="fb-logo" style="display:none; flex-direction:column; align-items:center; justify-content:center; width:100%;">
+                <i class="fas fa-chart-line" style="font-size: 42px; color: #3b82f6; margin-bottom:8px; filter: drop-shadow(0 2px 4px rgba(0,0,0,0.5));"></i>
+                <span style="font-size: 26px; font-weight: 900; color: #fff; letter-spacing: 1px;">CISTek's</span>
+            </div>
+        </div>
+
+        {% if step == 1 %}
+            <h2 style="margin: 0 0 5px 0;">Acceso Empresarial</h2>
+            <p style="color: #aaa; font-size: 13px; margin-bottom: 25px;">Ingresa el correo y clave de tu sucursal o matriz corporativa.</p>
+            {% if error %}<div class="error">{{ error }}</div>{% endif %}
+            {% if success %}<div class="success">{{ success }}</div>{% endif %}
+            
+            <form method="POST">
+                <input type="hidden" name="action" value="login_empresa">
+                <input type="email" name="correo" placeholder="Correo Corporativo" required autocomplete="off">
+                <input type="password" name="empresa_password" placeholder="Clave de la Empresa" required>
+                <button type="submit" class="btn">Conectar Sucursal</button>
+            </form>
+            <a href="?step=3" class="link-text">¿Nueva Sucursal? Pruébalo Gratis 15 Días</a><br>
+
+        {% elif step == 3 %}
+            <h2 style="margin: 0 0 5px 0; color:#e67e22;">Nueva Empresa</h2>
+            <p style="color: #aaa; font-size: 13px; margin-bottom: 15px;">Registra tu sucursal y configura tu acceso.</p>
+            {% if error %}<div class="error">{{ error }}</div>{% endif %}
+            
+            <form method="POST">
+                <input type="hidden" name="action" value="registro_empresa">
+                
+                <div class="scroll-form" style="max-height: 45vh; overflow-y: auto; padding-right: 15px; text-align: left; margin-bottom: 15px;">
+                    
+                    <h4 style="color:#3b82f6; margin: 0 0 10px 0; border-bottom: 1px solid #444; padding-bottom: 5px;"><i class="fas fa-building"></i> Datos de la Empresa</h4>
+                    <input type="text" name="reg_nombre" placeholder="Nombre de la Empresa" required>
+                    <input type="email" name="reg_correo" placeholder="Correo Corporativo (Acceso a Sucursal)" required>
+                    <input type="password" name="reg_password" placeholder="Contraseña de la Empresa" required>
+
+                    <h4 style="color:#2ecc71; margin: 20px 0 10px 0; border-bottom: 1px solid #444; padding-bottom: 5px;"><i class="fas fa-user-shield"></i> Administrador (Usuario 1)</h4>
+                    <p style="font-size: 11px; color:#aaa; margin-top:0;">Este será el usuario principal con privilegios totales dentro del sistema.</p>
+                    <input type="text" name="reg_admin" placeholder="Nombre de Usuario *" required>
+                    <input type="password" name="reg_admin_pass" placeholder="Contraseña de Usuario *" required>
+                    <input type="text" name="reg_admin_fullname" placeholder="Nombre Completo">
+                    <input type="text" name="reg_admin_tel" placeholder="Teléfono (Informativo local)">
+                    <input type="email" name="reg_admin_email" placeholder="Correo Personal">
+                    <input type="text" name="reg_admin_dir" placeholder="Dirección">
+
+                    <div style="background: rgba(0,0,0,0.2); padding: 12px; border-radius: 6px; border: 1px solid #444; margin-top: 20px; font-size: 11px; color: #aaa; line-height: 1.4; text-align: justify;">
+                        <strong style="color:#fff;"><i class="fas fa-user-secret"></i> Términos y Privacidad</strong><br>
+                        Toda la información proporcionada es manejada de manera estrictamente privada y confidencial. Los datos capturados son de uso exclusivo para el funcionamiento de este sistema ERP y no serán utilizados para ningún otro método, no serán extraídos ni utilizados con fines de marketing.
+                    </div>
+                </div>
+
+                <button type="submit" class="btn" style="background:#e67e22; margin-bottom:10px;">Aceptar y Crear Empresa</button>
+                <button type="button" class="btn" style="background:#444;" onclick="window.location.href='/'">Volver</button>
+            </form>
+
+        {% elif step == 4 %}
+            <h2 style="margin: 0 0 5px 0; color:#e74c3c;">Licencia Expirada</h2>
+            <p style="color: #aaa; font-size: 13px; margin-bottom: 20px;">{{ error }}</p>
+            
+            <form method="POST">
+                <input type="hidden" name="action" value="renovar_licencia">
+                <input type="email" name="ren_correo" placeholder="Correo Corporativo" required>
+                <input type="text" name="ren_key" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" required style="font-family:monospace; text-align:center; font-weight:bold; letter-spacing:1px;">
+                <button type="submit" class="btn" style="background:#e74c3c; margin-bottom:10px;">Validar Key y Renovar</button>
+                <button type="button" class="btn" style="background:#444;" onclick="window.location.href='/'">Volver</button>
+            </form>
+
+        {% elif step == 5 %}
+            <!-- El Paso 5 se ha unificado visualmente con el Paso 3. Puedes mantener esto como bloque de seguridad en caso de que el backend requiera terminar la inicialización. -->
+            <h2 style="margin: 0 0 5px 0; color:#2ecc71;">¡Bienvenido a tu ERP!</h2>
+            <p style="color: #aaa; font-size: 13px; margin-bottom: 20px;">Tu empresa está lista. Por favor crea el primer usuario administrador.</p>
+            
+            <form method="POST">
+                <input type="hidden" name="action" value="crear_primer_admin">
+                <input type="text" name="reg_admin" placeholder="Nombre del Usuario Administrador" required>
+                <input type="password" name="reg_password" placeholder="Contraseña para el Usuario" required>
+                <button type="submit" class="btn" style="background:#2ecc71;">Crear Administrador e Iniciar Sesión</button>
+            </form>
+
+        {% else %}
+            <h2 style="margin: 0 0 5px 0;">Bienvenido</h2>
+            <p style="color: #aaa; font-size: 13px; margin-bottom: 25px;">Conectado a: <b>{{ session.get('empresa_nombre', 'CISTek') }}</b></p>
+            {% if error %}<div class="error">{{ error }}</div>{% endif %}
+            
+            <form method="POST">
+                <input type="hidden" name="action" value="login_usuario">
+                <input type="text" name="nombre" placeholder="Nombre de Empleado" required autocomplete="off">
+                <input type="password" name="password" placeholder="Contraseña de Usuario" required>
+                <button type="submit" class="btn" style="margin-bottom:10px;">Iniciar Sesión de Turno</button>
+            </form>
+            <button type="button" class="btn" style="background:#e74c3c; opacity:0.9;" onclick="window.location.href='/logout_empresa'"><i class="fas fa-door-open"></i> Salir de la Empresa</button>
+        {% endif %}
+    </div>
+</body>
+</html>

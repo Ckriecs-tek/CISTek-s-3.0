@@ -1,0 +1,60 @@
+appId: com.cistek.erp
+productName: CISTek ERP
+copyright: Copyright © 2026 CISTek
+asar: true
+npmRebuild: false
+buildDependenciesFromSource: false
+directories:
+  output: release
+files:
+  - electron/**/*
+  - package.json
+  - "!node_modules/**/*"
+  - "!dist/**/*"
+  - "!dist-server/**/*"
+  - "!public/**/*"
+  - "!android/**/*"
+  - "!ios/**/*"
+  - "!src/**/*"
+  - "!server/**/*"
+  - "!release/**/*"
+extraResources:
+  - from: dist-server
+    to: dist-server
+  - from: dist
+    to: dist
+    filter:
+      - "**/*"
+      - "!assets/aistudio/**/*"
+  - from: public
+    to: public
+    filter:
+      - "**/*"
+      - "!assets/aistudio/**/*"
+  - from: firebase-applet-config.json
+    to: firebase-applet-config.json
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  icon: public/icon.ico
+  verifyUpdateCodeSignature: false
+  requestedExecutionLevel: asInvoker
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: CISTek ERP
+  installerIcon: public/icon.ico
+  uninstallerIcon: public/icon.ico
+  installerHeaderIcon: public/icon.ico
+  artifactName: CISTek-ERP-Setup-${version}-x64.${ext}
+portable:
+  artifactName: CISTek-ERP-Portable-${version}-x64.${ext}

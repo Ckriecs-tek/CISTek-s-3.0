@@ -1,0 +1,82 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: 'URL del servidor CISTek ERP (opcional, ej. https://tu-erp.com)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Android SDK (API 36)
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 build-tools;35.0.0'
+
+      - name: Accept Android SDK Licenses
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDK_MANAGER=$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -name sdkmanager 2>/dev/null | head -n 1)
+          if [ -n "$SDK_MANAGER" ]; then
+            yes | "$SDK_MANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
+          fi
+
+      - name: Install project dependencies
+        run: |
+          rm -f bun.lock bun.lockb
+          npm install --legacy-peer-deps
+
+      - name: Build Web Bundle
+        run: npm run build
+
+      - name: Setup Capacitor Android (pinned 8.x)
+        env:
+          CAPACITOR_SERVER_URL: ${{ github.event.inputs.server_url }}
+        run: |
+          npm install --no-save --legacy-peer-deps @capacitor/cli@8.7.1 @capacitor/android@8.7.1
+          rm -rf android
+          npx cap add android
+          npx cap sync android
+          node scripts/prepare-android.mjs
+
+      - name: Build Debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Prepare APK Artifact
+        run: |
+          mkdir -p release-android
+          cp android/app/build/outputs/apk/debug/app-debug.apk release-android/CISTek-ERP-Android.apk
+          ls -lh release-android/
+
+      - name: Upload Android APK Artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: CISTek-ERP-Android-APK
+          path: release-android/CISTek-ERP-Android.apk
+          if-no-files-found: error

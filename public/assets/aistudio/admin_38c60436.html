@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Configuración de Sistema</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    <style>
+        :root { 
+            --bg-body: transparent;
+            --bg-card: #1f2937; 
+            --accent: #2ecc71; 
+            --border: rgba(255,255,255,0.08); 
+            --sys-font: 'Segoe UI', sans-serif; 
+            --text: #f3f4f6;
+            --text-muted: #aaa;
+        }
+
+        /* SOPORTE PARA MODO CLARO Y OSCURO PERFECTO */
+        body.theme-light {
+            --bg-card: rgba(255, 255, 255, 0.95);
+            --border: rgba(0,0,0,0.1);
+            --text: #1f2937;
+            --text-muted: #6b7280;
+        }
+
+        body { background: var(--bg-body); color: var(--text); font-family: var(--sys-font); margin: 0; padding: 15px; box-sizing: border-box; display: flex; flex-direction: column; height: 100vh; overflow: hidden; gap: 15px; transition: color 0.3s;}
+        
+        .card { background: var(--bg-card); border-radius: 12px; border: 1px solid var(--border); padding: 15px; transition: background 0.3s; box-shadow: 0 4px 6px rgba(0,0,0,0.1);}
+        
+        .btn { width: 100%; padding: 10px; border-radius: 8px; border: none; font-weight: bold; cursor: pointer; background: var(--accent); color: white; transition: 0.2s;}
+        .switch { position: relative; display: inline-block; width: 34px; height: 16px; margin-right:5px; }
+        .switch input { opacity: 0; width: 0; height: 0; }
+        .slider { position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0; background-color: #444; transition: .4s; border-radius: 24px; }
+        .slider:before { position: absolute; content: ""; height: 12px; width: 12px; left: 2px; bottom: 2px; background-color: white; transition: .4s; border-radius: 50%; }
+        input:checked + .slider { background-color: var(--accent); }
+        input:checked + .slider:before { transform: translateX(18px); }
+        
+        .table-responsive { width: 100%; overflow-x: auto; overflow-y: auto; max-height: 250px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 10px;}
+        table { width: 100%; border-collapse: collapse; font-size: 11px; min-width: 900px; }
+        th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; color: var(--text);}
+        th { color: var(--accent); background:rgba(0,0,0,0.1); position: sticky; top: 0; z-index: 1;}
+        
+        input, select { padding:8px; border-radius:4px; background:rgba(0,0,0,0.1); color: var(--text); border:1px solid var(--border); width:100%; box-sizing:border-box; margin-bottom:5px; transition: 0.3s;}
+        select option { background: var(--bg-card); color: var(--text); }
+        
+        .header-bg { background: rgba(0,0,0,0.1); padding: 10px; border-radius: 6px; font-weight: bold; margin-bottom: 10px; display: flex; align-items: center; gap: 8px;}
+        
+        .grid-bottom { display: flex; gap: 15px; flex: 1; overflow: hidden; }
+        .col { flex: 1; display: flex; flex-direction: column; gap: 15px; overflow-y: auto; padding-right:5px;}
+        
+        .ota-list { background: rgba(0,0,0,0.05); padding: 10px; border-radius: 8px; margin-bottom: 10px; max-height: 150px; overflow-y: auto; }
+        .ota-list label { display: block; margin-bottom: 8px; font-size: 12px; cursor: pointer; color: var(--text-muted);}
+        .ota-list label:hover { color: var(--text); }
+        .ota-list input[type="radio"] { width: auto; margin-right: 8px; }
+    </style>
+</head>
+<body class="theme-{{ me.get('prefs', {}).get('tema', 'dark') }}">
+    
+    <div class="card" style="border-top: 4px solid #3498db; flex: 0 0 auto;">
+        <div class="header-bg" style="color:#3498db;"><i class="fas fa-users-cog"></i> Administración de Personal (Total)</div>
+        
+        <div class="table-responsive">
+            <table>
+                <thead><tr><th>Usuario</th><th>Contacto</th><th>Rol</th><th title="Archivos"><i class="fas fa-folder"></i></th><th title="Punto de Venta"><i class="fas fa-cash-register"></i></th><th title="Restaurante"><i class="fas fa-utensils"></i></th><th title="Contabilidad"><i class="fas fa-book"></i></th><th title="Ajustes"><i class="fas fa-cog"></i></th><th>Guardar</th></tr></thead>
+                <tbody id="admin-user-list"></tbody>
+            </table>
+        </div>
+        
+        <div style="padding:10px; background:rgba(0,0,0,0.05); border-radius:8px;">
+            <b style="font-size:12px; color:var(--text-muted); margin-bottom:5px; display:block;">Crear / Editar Usuario:</b>
+            <div style="display:flex; gap:10px;">
+                <input type="hidden" id="edit-user-original">
+                <input type="text" id="nu-nombre" placeholder="Nombre Usuario *" style="flex:1; margin:0;">
+                <input type="text" id="nu-pass" placeholder="Contraseña *" style="flex:1; margin:0;">
+                <select id="nu-rol" style="flex:1; margin:0;">
+                    <option value="user">Usuario Base</option>
+                    <option value="usuario/ventas">Cajero / Ventas</option>
+                    <option value="admin">Administrador</option>
+                    {% if empresa_id == 'master' %}
+                    <option value="creador">Creador</option>
+                    {% endif %}
+                </select>
+                <input type="text" id="nu-tel" placeholder="Teléfono" style="flex:1; margin:0;">
+                <input type="email" id="nu-correo" placeholder="Correo" style="flex:1; margin:0;">
+                <input type="text" id="nu-dir" placeholder="Dirección" style="flex:1.5; margin:0;">
+                <button class="btn" style="width:auto; background:#3498db; margin:0;" onclick="guardarNuevoUsuario()" id="btn-save-usr"><i class="fas fa-user-plus"></i> Guardar</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="grid-bottom">
+        <div class="col" style="flex:1;">
+            
+            <div class="card" style="border-top: 4px solid #2ecc71; flex:none;">
+                <div class="header-bg" style="color:#2ecc71;"><i class="fas fa-cogs"></i> Sistema Global e Identidad</div>
+                
+                <div style="background: rgba(0,0,0,0.05); padding: 10px; border-radius: 8px; margin-bottom: 10px; text-align: center; border: 1px solid var(--border);">
+                    <b style="color: var(--text-muted); font-size: 11px;">Estado de Licencia Actual:</b><br>
+                    <span id="licencia-status" style="font-size: 14px; font-weight: bold; margin-top:3px; display:inline-block;">Calculando...</span>
+                </div>
+
+                <div style="display:flex; gap:10px; align-items:center; margin-bottom:10px; background:rgba(0,0,0,0.05); padding:10px; border-radius:8px;">
+                    <div style="flex:1;">
+                        <label style="font-size:10px; color:var(--text-muted);">Logo de la Empresa (PNG/JPG)</label>
+                        <input type="file" id="sys-logo-input" accept="image/*" style="font-size:11px; padding:5px; margin:0;">
+                        <input type="hidden" id="sys-logo-guardado" value="{{ sys.logo | default('') }}">
+                    </div>
+                    <button class="btn" style="width:auto; background:#3498db; padding:8px 15px;" onclick="subirLogoSistema()"><i class="fas fa-upload"></i> Subir</button>
+                </div>
+                
+                <div style="text-align: center; margin-bottom: 10px;">
+                    <img id="admin-logo-preview" src="{% if sys.logo %}/static/logos/{{ sys.logo }}{% endif %}" style="max-height: 50px; max-width: 100%; object-fit: contain; {% if not sys.logo %}display:none;{% endif %}">
+                </div>
+
+                <div style="display:flex; gap:10px;">
+                    <div style="flex:1;"><label style="font-size:10px; color:var(--text-muted);">Fondo Base</label><input type="color" id="sys-bg" style="height:35px; padding:0;"></div>
+                    <div style="flex:1;"><label style="font-size:10px; color:var(--text-muted);">Paneles</label><input type="color" id="sys-panel" style="height:35px; padding:0;"></div>
+                    <div style="flex:1;"><label style="font-size:10px; color:var(--text-muted);">Acento</label><input type="color" id="sys-accent" style="height:35px; padding:0;"></div>
+                </div>
+                <button class="btn" onclick="guardarSys()" style="margin-top:10px;"><i class="fas fa-save"></i> APLICAR AJUSTES</button>
+            </div>
+
+            {% if empresa_correo == 'cisteksistem@gmail.com' and role.lower() == 'creador' %}
+            <div class="card" style="border-top: 4px solid #9b59b6; margin-top:15px; flex:none;">
+                <div class="header-bg" style="color:#9b59b6;"><i class="fas fa-snowflake"></i> Tematización Estacional (Master)</div>
+                <p style="font-size:11px; color:var(--text-muted); margin-top:0;">Agrega un fondo festivo (Navidad, Independencia, etc.) que cubra todo el sistema. Esta imagen reemplazará los colores sólidos de fondo y se aplicará un efecto cristal a las ventanas.</p>
+                
+                <label style="font-size:10px; color:var(--text-muted);">Fondo de Pantalla (JPG/PNG)</label>
+                <div style="display:flex; gap:10px; align-items:center; margin-bottom:10px;">
+                    <input type="file" id="sys-fondo-input" accept="image/*" style="font-size:11px; padding:5px; margin:0; flex:1;">
+                    <input type="hidden" id="sys-fondo-guardado" value="{{ sys.fondo_estacional | default('') }}">
+                    <button class="btn" style="width:auto; background:#9b59b6; padding:8px 15px;" onclick="subirFondoEstacional()"><i class="fas fa-upload"></i> Subir</button>
+                    <button class="btn" style="width:auto; background:#e74c3c; padding:8px 15px;" onclick="document.getElementById('sys-fondo-guardado').value=''; guardarSys();"><i class="fas fa-trash"></i> Quitar</button>
+                </div>
+            </div>
+            {% endif %}
+            
+            {% if empresa_id != 'master' and role.lower() in ['admin', 'creador'] %}
+            <div class="card" style="border-top: 4px solid #f39c12; margin-top:15px; flex:none;">
+                <div class="header-bg" style="color:#f39c12;"><i class="fas fa-key"></i> Renovar Licencia de Empresa</div>
+                <p style="font-size:11px; color:var(--text-muted); margin-top:0;">Ingresa la KEY oficial proporcionada por CISTek para extender tu servicio.</p>
+                <input type="text" id="renovar-key-input" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" style="font-family:monospace; text-align:center; font-weight:bold; letter-spacing:1px; text-transform:uppercase;">
+                <button class="btn" style="background:#f39c12; color:#000;" onclick="aplicarKeyInterna()"><i class="fas fa-check-circle"></i> APLICAR KEY</button>
+            </div>
+            {% endif %}
+
+        </div>
+
+        {% if empresa_id == 'master' %}
+        <div class="col" style="flex:1.5;">
+            <div class="card" style="border-top: 4px solid #9b59b6; flex:none;">
+                <div class="header-bg" style="color:#9b59b6;"><i class="fas fa-city"></i> SuperAdmin: Gestión de Empresas y Keys</div>
+                
+                <div style="background:rgba(243, 156, 18, 0.1); padding:10px; border-radius:8px; border:1px solid #f39c12; margin-bottom:15px;">
+                    <b style="color:#f39c12; font-size:12px;"><i class="fas fa-key"></i> Generar Licencia Key (Por Meses)</b>
+                    <div style="display:flex; gap:5px; margin-top:5px;">
+                        <input type="email" id="kg-correo" placeholder="Correo de la Empresa" style="margin:0; flex:2;">
+                        <input type="number" id="kg-meses" placeholder="Meses (Ej. 3)" value="1" min="1" style="margin:0; flex:1;">
+                        <button class="btn" style="background:#f39c12; color:#000; width:auto; margin:0;" onclick="generarKey()">Generar</button>
+                    </div>
+                    <div id="kg-result" style="margin-top:5px; font-family:monospace; font-size:14px; color:#2ecc71; text-align:center; font-weight:bold; letter-spacing:1px; user-select:all;"></div>
+                </div>
+
+                <div style="display:flex; gap:5px; flex-wrap:wrap; margin-bottom:10px;">
+                    <input type="hidden" id="emp-id">
+                    <input type="text" id="emp-nom" placeholder="Nombre Empresa" style="flex:1;">
+                    <input type="text" id="emp-rfc" placeholder="RFC" style="flex:1;">
+                    <input type="email" id="emp-correo" placeholder="Correo (Login)" style="flex:1;">
+                    <input type="text" id="emp-pass" placeholder="Contraseña" style="flex:1;">
+                    <input type="number" id="emp-alm" placeholder="MB (0=Ilimitado)" style="flex:1;" value="0">
+                    <input type="date" id="emp-ven" title="Vencimiento Key" style="flex:1;">
+                </div>
+                
+                <div style="display:flex; gap:10px; margin-bottom:10px; font-size:11px; color:var(--text-muted); justify-content:center;">
+                    <label><input type="checkbox" id="emp-m-arc" checked> Archivos</label>
+                    <label><input type="checkbox" id="emp-m-pdv" checked> PDV</label>
+                    <label><input type="checkbox" id="emp-m-res" checked> Restaurante</label>
+                    <label><input type="checkbox" id="emp-m-con" checked> Contab.</label>
+                    <label><input type="checkbox" id="emp-m-cfg" checked> Config</label>
+                </div>
+                
+                <div style="display:flex; gap:5px; margin-bottom:15px;">
+                    <button class="btn" style="background:#444;" onclick="limpiarFormEmpresa()"><i class="fas fa-eraser"></i> Limpiar</button>
+                    <button class="btn" style="background:#9b59b6;" onclick="guardarEmpresaMaster()"><i class="fas fa-save"></i> GUARDAR EMPRESA</button>
+                </div>
+
+                <div style="overflow-x:auto;">
+                    <table style="width:100%; text-align:left; min-width:300px;">
+                        <thead><tr><th>Empresa</th><th>Límites / Estado</th><th>Acción</th></tr></thead>
+                        <tbody id="lista-empresas-master"></tbody>
+                    </table>
+                </div>
+            </div>
+            
+            <div class="card" style="border-top: 4px solid #1abc9c; margin-top:15px; flex:none;">
+                <div class="header-bg" style="color:#1abc9c;"><i class="fas fa-virus"></i> Módulo Vacuna (OTA Update)</div>
+                <p style="font-size:11px; color:var(--text-muted); margin:0 0 10px 0;">Selecciona el archivo que deseas actualizar en la red:</p>
+                <div class="ota-list">
+                    <label><input type="radio" name="ota-target" value="app" checked> Motor Backend (app.py)</label>
+                    <label><input type="radio" name="ota-target" value="tpl_dashboard"> Cascarón (dashboard.html)</label>
+                    <label><input type="radio" name="ota-target" value="tpl_inicio"> Muro Operativo (inicio.html)</label>
+                    <label><input type="radio" name="ota-target" value="tpl_punto_venta"> Punto de Venta (punto_venta.html)</label>
+                    <label><input type="radio" name="ota-target" value="tpl_admin"> Configuración (admin.html)</label>
+                    <label><input type="radio" name="ota-target" value="tpl_archivos"> Almacén (archivos.html)</label>
+                    <label><input type="radio" name="ota-target" value="tpl_restaurante"> Restaurante (restaurante.html)</label>
+                    <label><input type="radio" name="ota-target" value="tpl_login"> Pantalla Inicio (login.html)</label>
+                </div>
+                <input type="file" id="ota-file" style="font-size:11px; padding:5px;">
+                <button class="btn" style="background:#1abc9c; color:#fff;" onclick="inyectarVacunaOTA()"><i class="fas fa-syringe"></i> INYECTAR ACTUALIZACIÓN</button>
+            </div>
+        </div>
+        {% endif %}
+
+        <div class="col" style="flex:1;">
+            <div class="card" style="border-top: 4px solid #e74c3c; flex:1; display:flex; flex-direction:column; padding:0;">
+                <div class="header-bg" style="color:#e74c3c; margin:0;"><i class="fas fa-search"></i> Auditoría Operativa</div>
+                <div id="admin-audit-pdv-list" style="background:rgba(0,0,0,0.05); padding:10px; font-size:11px; flex:1; overflow-y:auto; border-radius: 0 0 12px 12px;"></div>
+            </div>
+            <div class="card" style="border-top: 4px solid #e67e22; margin-top:15px; flex:none;">
+                <div class="header-bg" style="color:#e67e22;"><i class="fas fa-broom"></i> Limpiar Chat General</div>
+                <button class="btn" style="background:#e67e22; color:#000;" onclick="if(confirm('¿Confirmas vaciar el Chat General?')) { socket.emit('borrar_chat_general', {}); window.parent.showToast('Limpieza', 'Chat General borrado.'); }"><i class="fas fa-trash"></i> VACIAR CHAT</button>
+            </div>
+        </div>
+
+    </div>
+
+    <script>
+        const socket = io();
+        let auditoriaGlobal = [];
+        let empresasGlobales = [];
+
+        window.addEventListener('message', function(e) {
+            if(e.data.action === 'change_theme') {
+                document.body.classList.remove('theme-light', 'theme-dark');
+                document.body.classList.add('theme-' + e.data.tema);
+            }
+        });
+
+        document.addEventListener('DOMContentLoaded', () => {
+            let vencStr = "{{ vencimiento }}";
+            let statusEl = document.getElementById('licencia-status');
+            
+            if(vencStr === '2099-12-31') {
+                statusEl.innerHTML = '<i class="fas fa-infinity"></i> Licencia Vitalicia';
+                statusEl.style.color = '#2ecc71';
+            } else {
+                let vDate = new Date(vencStr + "T00:00:00");
+                let hoy = new Date(); hoy.setHours(0,0,0,0);
+                let diff = Math.ceil((vDate - hoy) / (1000 * 60 * 60 * 24));
+                if(diff > 0) {
+                    statusEl.innerHTML = `<i class="fas fa-check-circle"></i> Activa (${diff} días restantes)`;
+                    statusEl.style.color = '#3498db';
+                } else {
+                    statusEl.innerHTML = `<i class="fas fa-times-circle"></i> Vencida hace ${Math.abs(diff)} días`;
+                    statusEl.style.color = '#e74c3c';
+                }
+            }
+        });
+
+        socket.on('connect', () => { 
+            socket.emit('join', { nombre_equipo: "Terminal_Admin" }); 
+            socket.emit('get_usuarios_admin'); 
+            {% if empresa_id == 'master' %}
+            socket.emit('get_empresas_master');
+            {% endif %}
+        });
+        
+        socket.on('init_data', (data) => {
+            if(data.sys) {
+                document.getElementById('sys-bg').value = data.sys.color_bg || '#0b0f19';
+                document.getElementById('sys-panel').value = data.sys.color_panel || '#1f2937';
+                document.getElementById('sys-accent').value = data.sys.color_accent || '#3b82f6';
+                if(data.sys.logo) {
+                    document.getElementById('sys-logo-guardado').value = data.sys.logo;
+                    document.getElementById('admin-logo-preview').src = '/static/logos/' + data.sys.logo;
+                    document.getElementById('admin-logo-preview').style.display = 'block';
+                }
+            }
+            if(data.auditoria) { auditoriaGlobal = data.auditoria; renderAuditoriaPDV(); }
+        });
+
+        function aplicarKeyInterna() {
+            let k = document.getElementById('renovar-key-input').value;
+            if(!k) return alert("Ingresa la Key.");
+            socket.emit('renovar_licencia_interna', {key: k});
+        }
+        socket.on('licencia_renovada_ok', data => { 
+            alert("Licencia renovada exitosamente hasta: " + data.vencimiento); 
+            document.getElementById('renovar-key-input').value = ''; 
+            window.location.reload();
+        });
+        socket.on('error_licencia', data => { alert(data.msg); });
+
+        async function subirLogoSistema() {
+            let fInp = document.getElementById('sys-logo-input');
+            if(!fInp.files || fInp.files.length === 0) return alert("Selecciona una imagen primero.");
+            let fd = new FormData(); fd.append('file', fInp.files[0]); fd.append('tipo', 'logo');
+            try { 
+                let res = await fetch('/upload_file', {method:'POST', body:fd}); let rData = await res.json(); 
+                if(rData.filename) {
+                    document.getElementById('sys-logo-guardado').value = rData.filename;
+                    document.getElementById('admin-logo-preview').src = '/static/logos/' + rData.filename;
+                    document.getElementById('admin-logo-preview').style.display = 'block';
+                    window.parent.showToast("Logo", "Logo subido correctamente. Haz clic en 'Aplicar Ajustes'.");
+                } 
+            } catch(e){ alert("Error subiendo el logo."); }
+        }
+
+        async function subirFondoEstacional() {
+            let fInp = document.getElementById('sys-fondo-input');
+            if(!fInp.files || fInp.files.length === 0) return alert("Selecciona una imagen de fondo.");
+            let fd = new FormData(); fd.append('file', fInp.files[0]); fd.append('tipo', 'fondo');
+            try { 
+                let res = await fetch('/upload_file', {method:'POST', body:fd}); let rData = await res.json(); 
+                if(rData.filename) {
+                    document.getElementById('sys-fondo-guardado').value = rData.filename;
+                    window.parent.showToast("Tema Estacional", "Fondo subido. Haz clic en 'Aplicar Tema' para activar.");
+                } 
+            } catch(e){ alert("Error subiendo fondo."); }
+        }
+
+        async function inyectarVacunaOTA() {
+            let fInp = document.getElementById('ota-file');
+            let target = document.querySelector('input[name="ota-target"]:checked').value;
+            if(!fInp.files || fInp.files.length === 0) return alert("Selecciona el archivo de actualización.");
+            let fd = new FormData(); fd.append('file', fInp.files[0]); fd.append('target', target);
+            try { 
+                let res = await fetch('/upload_vacuna', {method:'POST', body:fd}); let rData = await res.json(); 
+                if(rData.success) { alert("ACTUALIZACIÓN INYECTADA CON ÉXITO: " + rData.success + "\n\nSe ha creado un respaldo en la carpeta 'backups'."); } else if(rData.error) { alert("ERROR: " + rData.error); }
+            } catch(e){ alert("Fallo de inyección OTA."); }
+        }
+
+        function renderAuditoriaPDV() {
+            let c = document.getElementById('admin-audit-pdv-list'); c.innerHTML = '';
+            auditoriaGlobal.slice().reverse().forEach(a => { 
+                let col = a.accion.includes('Elimina') || a.accion.includes('Devol') ? '#e74c3c' : (a.accion.includes('Modifica') ? '#f39c12' : '#3498db');
+                c.innerHTML += `<div style="margin-bottom:8px; border-bottom:1px solid rgba(128,128,128,0.2); padding-bottom:4px;"><div style="display:flex; justify-content:space-between;"><b style="color:${col};">${a.accion}</b><span style="color:var(--text-muted);">${a.fecha_hora}</span></div><span style="color:var(--accent);">👤 ${a.usuario}</span> - <span style="color:var(--text);">${a.detalle}</span></div>`;
+            });
+        }
+        socket.on('actualizar_auditoria', (audit) => { auditoriaGlobal = audit; renderAuditoriaPDV(); });
+
+        socket.on('lista_usuarios_admin', (usrs) => {
+            let list = document.getElementById('admin-user-list'); list.innerHTML = '';
+            const esMaster = "{{ empresa_id }}" === "master";
+            
+            usrs.forEach(u => {
+                let m = u.modulos || {archivos:true, punto_venta:true, restaurante:true, contabilidad:false, configuracion:false};
+                let creadorOpt = esMaster ? `<option value="creador" ${u.role==='creador'?'selected':''}>Creador</option>` : '';
+                list.innerHTML += `
+                <tr>
+                    <td>
+                        <button class="btn" style="background:transparent; color:#f1c40f; width:auto; padding:0 5px;" onclick="cargarEdicionUser('${u.nombre}', '${u.role}', '${u.telefono||''}', '${u.correo||''}', '${u.direccion||''}')"><i class="fas fa-edit"></i></button> 
+                        <b>${u.nombre}</b>
+                    </td>
+                    <td>
+                        <div style="font-size:9px; color:var(--text-muted); line-height:1.2;">
+                            <i class="fas fa-phone" style="width:12px; color:#3498db;"></i> ${u.telefono || 'N/A'}<br>
+                            <i class="fas fa-envelope" style="width:12px; color:#e74c3c;"></i> ${u.correo || 'N/A'}<br>
+                            <i class="fas fa-map-marker-alt" style="width:12px; color:#2ecc71;"></i> ${u.direccion || 'N/A'}
+                        </div>
+                    </td>
+                    <td><select id="role-${u.nombre}" style="margin:0; width:80px;"><option value="user" ${u.role==='user'?'selected':''}>Base</option><option value="usuario/ventas" ${u.role==='usuario/ventas'?'selected':''}>Cajero</option><option value="admin" ${u.role==='admin'?'selected':''}>Admin</option>${creadorOpt}</select></td>
+                    <td style="text-align:center;"><label class="switch"><input type="checkbox" id="m-arc-${u.nombre}" ${m.archivos?'checked':''}><span class="slider"></span></label></td>
+                    <td style="text-align:center;"><label class="switch"><input type="checkbox" id="m-pdv-${u.nombre}" ${m.punto_venta?'checked':''}><span class="slider"></span></label></td>
+                    <td style="text-align:center;"><label class="switch"><input type="checkbox" id="m-rest-${u.nombre}" ${m.restaurante?'checked':''}><span class="slider"></span></label></td>
+                    <td style="text-align:center;"><label class="switch"><input type="checkbox" id="m-con-${u.nombre}" ${m.contabilidad?'checked':''}><span class="slider"></span></label></td>
+                    <td style="text-align:center;"><label class="switch"><input type="checkbox" id="m-cfg-${u.nombre}" ${m.configuracion?'checked':''}><span class="slider"></span></label></td>
+                    <td><button class="btn" style="width:auto; padding:4px 8px; font-size:10px;" onclick="guardarPermisosUser('${u.nombre}')">Guardar</button></td>
+                </tr>`;
+            });
+        });
+
+        function cargarEdicionUser(nom, rol, tel, cor, dir) { 
+            document.getElementById('edit-user-original').value = nom; document.getElementById('nu-nombre').value = nom; document.getElementById('nu-pass').value = ''; document.getElementById('nu-rol').value = rol; document.getElementById('nu-tel').value = tel || ''; document.getElementById('nu-correo').value = cor || ''; document.getElementById('nu-dir').value = dir || ''; document.getElementById('btn-save-usr').innerHTML = '<i class="fas fa-save"></i> Editar'; document.getElementById('btn-save-usr').style.background = '#2ecc71'; 
+        }
+        
+        function limpiarFormUser() {
+            document.getElementById('edit-user-original').value = ''; document.getElementById('nu-nombre').value = ''; document.getElementById('nu-pass').value = ''; document.getElementById('nu-tel').value = ''; document.getElementById('nu-correo').value = ''; document.getElementById('nu-dir').value = ''; document.getElementById('btn-save-usr').innerHTML = '<i class="fas fa-user-plus"></i> Guardar'; document.getElementById('btn-save-usr').style.background = '#3498db';
+        }
+
+        function guardarNuevoUsuario() { 
+            let orig = document.getElementById('edit-user-original').value; let nom = document.getElementById('nu-nombre').value; let pwd = document.getElementById('nu-pass').value; let rol = document.getElementById('nu-rol').value; let tel = document.getElementById('nu-tel').value; let cor = document.getElementById('nu-correo').value; let dir = document.getElementById('nu-dir').value;
+            if(!nom) return alert("Nombre de usuario obligatorio."); 
+            if(orig) { socket.emit('editar_credenciales_usuario', {nombre_original: orig, nuevo_nombre: nom, password: pwd, role: rol, telefono: tel, correo: cor, direccion: dir}); window.parent.showToast("Usuarios", "Credenciales actualizadas."); } 
+            else { if(!pwd) return alert("Asigna una contraseña al nuevo usuario."); socket.emit('crear_nuevo_usuario_sys', {nombre: nom, password: pwd, role: rol, telefono: tel, correo: cor, direccion: dir}); window.parent.showToast("Usuarios", "Usuario creado exitosamente."); } 
+            limpiarFormUser();
+        }
+        
+        function guardarPermisosUser(nom) {
+            let data = { nombre: nom, role: document.getElementById(`role-${nom}`).value, modulos: { archivos: document.getElementById(`m-arc-${nom}`).checked, punto_venta: document.getElementById(`m-pdv-${nom}`).checked, restaurante: document.getElementById(`m-rest-${nom}`).checked, contabilidad: document.getElementById(`m-con-${nom}`).checked, configuracion: document.getElementById(`m-cfg-${nom}`).checked } };
+            socket.emit('save_usuario_admin', data); window.parent.showToast("Permisos", "Usuario actualizado.");
+        }
+
+        socket.on('lista_empresas_actualizada', e => { empresasGlobales = e; renderListaEmpresasMaster(); });
+        socket.on('key_generada', data => { document.getElementById('kg-result').innerText = data.key; document.getElementById('kg-correo').value = ''; });
+        socket.on('alerta_admin', data => { alert(data.msg); });
+        socket.on('empresa_guardada_exito', data => { limpiarFormEmpresa(); window.parent.showToast("SuperAdmin", data.msg); });
+        
+        function generarKey() {
+            let mail = document.getElementById('kg-correo').value; let m = document.getElementById('kg-meses').value;
+            if(!mail || !m) return alert("Ingresa el correo y los meses."); socket.emit('generar_key_licencia', {correo: mail, meses: m});
+        }
+
+        function renderListaEmpresasMaster() {
+            let list = document.getElementById('lista-empresas-master'); if(!list) return; list.innerHTML = '';
+            empresasGlobales.forEach(e => {
+                let almacenaje = e.almacenaje !== undefined ? e.almacenaje : 0; let almStr = almacenaje == 0 ? 'Ilimitado' : `${almacenaje} MB`; let vencimientoStr = e.vencimiento || '2099-12-31';
+                let venc = new Date(vencimientoStr + "T00:00:00"); let hoy = new Date(); hoy.setHours(0,0,0,0); let diffTime = venc - hoy; let diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+                let estadoStr = ""; if (vencimientoStr === '2099-12-31') { estadoStr = '<span style="color:#2ecc71; font-weight:bold;">Vitalicia</span>'; } else if (diffDays >= 0) { estadoStr = `<span style="color:#2ecc71; font-weight:bold;">Activa (${diffDays} días rest.)</span>`; } else { estadoStr = `<span style="color:#e74c3c; font-weight:bold;">Vencida hace ${Math.abs(diffDays)} días</span>`; }
+
+                list.innerHTML += `<tr style="border-bottom: 1px solid var(--border);"><td style="padding: 10px 5px;"><b>${e.nombre}</b><br><small style="color:var(--text-muted);">${e.correo || 'Sin correo'}</small></td><td style="padding: 10px 5px;">${estadoStr}<br><span style="color:#3498db; font-size:10px;">Alm: ${almStr}</span></td><td style="padding: 10px 5px;"><button class="btn" style="background:#f39c12; width:auto; padding:4px 8px; font-size:10px;" onclick="cargarEmpresaMaster('${e.id}')"><i class="fas fa-edit"></i></button><button class="btn" style="background:#e74c3c; width:auto; padding:4px 8px; font-size:10px; margin-left:5px;" onclick="eliminarEmpresaMaster('${e.id}', '${e.nombre}')"><i class="fas fa-trash"></i></button></td></tr>`;
+            });
+        }
+
+        function eliminarEmpresaMaster(id, nombre) {
+            let conf = prompt(`ATENCIÓN: Esto borrará FÍSICAMENTE TODO de la empresa ${nombre} (Base de datos y Archivos).\n\nEscriba ELIMINAR para confirmar:`);
+            if(conf === 'ELIMINAR') { socket.emit('eliminar_empresa_master', {id: id}); } else { alert("Eliminación cancelada."); }
+        }
+
+        function cargarEmpresaMaster(id) {
+            let emp = empresasGlobales.find(x => x.id === id); if(!emp) return;
+            document.getElementById('emp-id').value = emp.id; document.getElementById('emp-nom').value = emp.nombre; document.getElementById('emp-rfc').value = emp.rfc || ''; document.getElementById('emp-correo').value = emp.correo || ''; document.getElementById('emp-pass').value = emp.password || ''; document.getElementById('emp-alm').value = emp.almacenaje || 0; document.getElementById('emp-ven').value = emp.vencimiento || '2099-12-31';
+            let m = emp.modulos || {archivos:true, punto_venta:true, restaurante:true, contabilidad:true, configuracion:true};
+            document.getElementById('emp-m-arc').checked = m.archivos; document.getElementById('emp-m-pdv').checked = m.punto_venta; document.getElementById('emp-m-res').checked = m.restaurante; document.getElementById('emp-m-con').checked = m.contabilidad; document.getElementById('emp-m-cfg').checked = m.configuracion;
+        }
+
+        function limpiarFormEmpresa() {
+            document.getElementById('emp-id').value = ''; document.getElementById('emp-nom').value = ''; document.getElementById('emp-rfc').value = ''; document.getElementById('emp-correo').value = ''; document.getElementById('emp-pass').value = ''; document.getElementById('emp-alm').value = '0'; document.getElementById('emp-ven').value = '';
+            document.getElementById('emp-m-arc').checked = true; document.getElementById('emp-m-pdv').checked = true; document.getElementById('emp-m-res').checked = true; document.getElementById('emp-m-con').checked = true; document.getElementById('emp-m-cfg').checked = true;
+        }
+
+        function guardarEmpresaMaster() {
+            let nom = document.getElementById('emp-nom').value; let correo = document.getElementById('emp-correo').value; let pwd = document.getElementById('emp-pass').value;
+            if(!nom || !correo || !pwd) return alert("Nombre, Correo y Contraseña obligatorios.");
+            let data = { id: document.getElementById('emp-id').value, nombre: nom, rfc: document.getElementById('emp-rfc').value, correo: correo, password: pwd, almacenaje: parseFloat(document.getElementById('emp-alm').value) || 0, vencimiento: document.getElementById('emp-ven').value || '2099-12-31', modulos: { archivos: document.getElementById('emp-m-arc').checked, punto_venta: document.getElementById('emp-m-pdv').checked, restaurante: document.getElementById('emp-m-res').checked, contabilidad: document.getElementById('emp-m-con').checked, configuracion: document.getElementById('emp-m-cfg').checked } };
+            socket.emit('guardar_empresa_master', data); 
+        }
+
+        function guardarSys() { 
+            let f = document.getElementById('sys-fondo-guardado') ? document.getElementById('sys-fondo-guardado').value : '';
+            let data = { color_bg: document.getElementById('sys-bg').value, color_panel: document.getElementById('sys-panel').value, color_accent: document.getElementById('sys-accent').value, logo: document.getElementById('sys-logo-guardado').value, fondo_estacional: f }; 
+            socket.emit('actualizar_sys', data); window.parent.showToast("Configuración", "Diseño e Identidad actualizados. Recarga la página para ver los cambios completos."); setTimeout(() => { window.parent.location.reload(); }, 1500);
+        }
+    </script>
+</body>
+</html>

@@ -1,0 +1,748 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ empresa_nombre }} - ERP Corporativo</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    
+    <style>
+        :root { 
+            --bg-body: {{ sys.color_bg | default('#0b0f19') }}; 
+            --bg-card: {{ sys.color_panel | default('#1f2937') }}; 
+            --accent: {{ sys.color_accent | default('#3b82f6') }}; 
+            --sys-font: 'Segoe UI', sans-serif; 
+            --chat-font-size: 12px;
+            
+            --bg-nav: #111827;
+            --text: #f3f4f6;
+            --text-muted: #aaa;
+            --border: rgba(255,255,255,0.08);
+        }
+
+        /* SOPORTE MODO CLARO GLOBAL */
+        body.theme-light {
+            --bg-body: #e5e7eb;
+            --bg-card: #ffffff;
+            --bg-nav: #ffffff;
+            --text: #1f2937;
+            --text-muted: #6b7280;
+            --border: rgba(0,0,0,0.1);
+        }
+        
+        /* MOTOR ESTACIONAL: EFECTO CRISTAL (Si hay imagen de fondo) */
+        {% if sys.fondo_estacional %}
+        body {
+            background-image: url('/static/fondos/{{ sys.fondo_estacional }}');
+            background-size: cover;
+            background-position: center;
+            background-attachment: fixed;
+        }
+        body.theme-dark {
+            --bg-body: transparent;
+            --bg-card: rgba(31, 41, 55, 0.85);
+            --bg-nav: rgba(17, 24, 39, 0.85);
+        }
+        body.theme-light {
+            --bg-body: transparent;
+            --bg-card: rgba(255, 255, 255, 0.85);
+            --bg-nav: rgba(255, 255, 255, 0.85);
+        }
+        nav, #chat-panel, #calc-flotante, #emoji-picker, .modal-pos-box {
+            backdrop-filter: blur(10px);
+            -webkit-backdrop-filter: blur(10px);
+        }
+        {% endif %}
+
+        body { background-color: var(--bg-body); color: var(--text); font-family: var(--sys-font); margin: 0; display: flex; height: 100vh; overflow: hidden; transition: color 0.3s, background-color 0.3s; }
+        input, button, select, textarea, table, th, td { font-family: inherit; }
+        
+        #offline-banner { display:none; position:fixed; top:0; left:0; width:100%; background:linear-gradient(90deg, #d35400, #e67e22); color:white; text-align:center; padding:6px; z-index:10000; font-size:11px; font-weight:bold; letter-spacing:0.5px; box-shadow:0 3px 10px rgba(0,0,0,0.3); }
+
+        body.layout-left { flex-direction: row; }
+        body.layout-right { flex-direction: row-reverse; }
+        body.layout-bottom { flex-direction: column-reverse; }
+
+        nav { transition: width 0.3s cubic-bezier(0.4, 0, 0.2, 1), background-color 0.3s; z-index: 100; position: relative; background: var(--bg-nav); border-color: var(--border); display: flex; flex-shrink: 0;}
+        
+        body.layout-left nav, body.layout-right nav { width: 250px; height: 100vh; flex-direction: column; border-right: 1px solid var(--border);}
+        body.layout-right nav { border-right: none; border-left: 1px solid var(--border); }
+        
+        .nav-top { padding: 30px 10px 15px 10px; border-bottom: 1px solid var(--border); flex-shrink: 0;}
+        .nav-scroll { flex: 1; overflow-y: auto; padding: 10px 0; }
+        .nav-footer { padding: 15px 10px; border-top: 1px solid var(--border); flex-shrink: 0; background: var(--bg-nav); transition: background-color 0.3s;}
+
+        body.layout-left.icons-only nav, body.layout-right.icons-only nav { width: 80px; }
+        body.icons-only .nav-item span, body.icons-only .logo-container span, body.icons-only .user-info-box h2, body.icons-only .user-info-box small { display: none; }
+        body.icons-only .logo-container img { max-width: 50px; }
+        body.icons-only .nav-widget-reloj { display: none !important; }
+        body.icons-only .nav-item { justify-content: center; margin: 4px 10px; padding: 12px 0;}
+        
+        body.layout-bottom nav { width: 100%; height: 75px; flex-direction: row; overflow-x: auto; padding: 0 10px; align-items: center; border-top: 1px solid var(--border);}
+        body.layout-bottom .nav-top, body.layout-bottom .nav-footer { border: none; padding: 0; display:flex; align-items:center; }
+        body.layout-bottom .nav-scroll { display: flex; flex-direction: row; overflow-y: hidden; overflow-x: auto; flex: 1; padding: 0; align-items: center;}
+        body.layout-bottom .nav-item { flex-direction: column; margin: 0 5px; padding: 5px 15px; font-size:10px; gap:4px; text-align:center; flex-shrink: 0;}
+        body.layout-bottom .nav-item i { font-size:18px; }
+        body.layout-bottom .logo-container { height: 100%; width: auto; margin: 0 15px 0 0; padding-top: 10px;}
+        body.layout-bottom .logo-container img { height: 40px; width: auto;}
+        body.layout-bottom .user-info-box { display: none !important; }
+
+        .toggle-bar { position: absolute; top: 0; right: 0; width: 6px; height: 100%; background: rgba(128,128,128,0.1); cursor: pointer; opacity: 0; transition: opacity 0.3s, background 0.2s; z-index: 200; }
+        nav:hover .toggle-bar { opacity: 1; }
+        .toggle-bar:hover { background: var(--accent); }
+        body.layout-right .toggle-bar { left: 0; right: auto; }
+        body.layout-bottom .toggle-bar { top: 0; left: 0; width: 100%; height: 6px; }
+
+        .nav-item { position: relative; padding: 10px 20px; margin: 2px 10px; border-radius: 8px; cursor: pointer; display: flex; align-items: center; gap: 15px; font-size: 13px; color: var(--text-muted); transition: 0.2s; font-weight: bold;}
+        .nav-item:hover, .nav-item.active { background: var(--accent); color: white; }
+        
+        .icons-only .nav-item::after, .layout-bottom .nav-item::after { content: attr(title); position: absolute; background: var(--accent); color: white; padding: 5px 10px; border-radius: 4px; font-size: 11px; white-space: nowrap; opacity: 0; pointer-events: none; transition: 0.2s; z-index: 1000; }
+        body.layout-left.icons-only .nav-item::after { left: 70px; top: 50%; transform: translateY(-50%); }
+        body.layout-right.icons-only .nav-item::after { right: 70px; top: 50%; transform: translateY(-50%); }
+        body.layout-bottom .nav-item::after { bottom: 65px; left: 50%; transform: translateX(-50%); }
+        .icons-only .nav-item:hover::after, .layout-bottom .nav-item:hover::after { opacity: 1; }
+
+        .logo-container { text-align: center; min-height: 65px; display: flex; justify-content: center; align-items: center; font-weight:bold; color:var(--accent); font-size:22px; margin-bottom:15px; padding: 0 10px;}
+        .logo-container img { max-width: 100%; max-height: 65px; object-fit: contain; filter: drop-shadow(0px 2px 4px rgba(0,0,0,0.2)); }
+        
+        .nav-widget-reloj { background: rgba(128,128,128,0.05); border: 1px solid var(--border); border-radius: 8px; padding: 10px; text-align: center; margin-bottom:10px;}
+        .nav-fecha { font-size: 10px; color: var(--text-muted); text-transform: uppercase; margin-bottom: 2px; }
+        .nav-hora { font-size: 20px; color: var(--text); font-weight: bold; letter-spacing: 1px; }
+        .nav-hora small { font-size: 11px; color: var(--text-muted); margin-left: 2px; }
+        .nav-clima { font-size: 11px; color: #3498db; margin-top: 3px; }
+
+        #main-container { flex: 1; position: relative; background: transparent; display: flex; flex-direction: column; z-index: 5;}
+        iframe { width: 100%; height: 100%; border: none; background: transparent; }
+
+        #chat-panel { position: fixed; right: -360px; top: 0; width: 340px; height: 100vh; background: var(--bg-card); border-left: 1px solid var(--border); display: flex; flex-direction: column; padding: 15px; box-sizing: border-box; z-index: 3000; transition: right 0.3s cubic-bezier(0.4, 0, 0.2, 1), background-color 0.3s; box-shadow: -5px 0 25px rgba(0,0,0,0.2); }
+        #chat-panel.open { right: 0; }
+        
+        #master-chat-btn { position: fixed; bottom: 20px; right: 20px; width: 55px; height: 55px; background: var(--accent); color: white; border-radius: 50%; display: flex; justify-content: center; align-items: center; font-size: 24px; cursor: pointer; box-shadow: 0 5px 15px rgba(0,0,0,0.5); z-index: 9998; transition: right 0.3s cubic-bezier(0.4, 0, 0.2, 1), transform 0.2s;}
+        #master-chat-btn:hover { transform: scale(1.1); }
+        #master-chat-badge { position: absolute; top: -5px; right: -5px; background: #e74c3c; color: white; font-size: 10px; padding: 2px 6px; border-radius: 10px; font-weight: bold; display:none; }
+
+        #floating-chat-bubbles { position: fixed; bottom: 150px; right: 20px; display: flex; flex-direction: column-reverse; gap: 10px; z-index: 9998; transition: right 0.3s cubic-bezier(0.4, 0, 0.2, 1); }
+        .chat-float-bubble { transition: transform 0.2s; position:relative; width:50px; height:50px; border-radius:50%; display:flex; justify-content:center; align-items:center; cursor:pointer; box-shadow:0 5px 15px rgba(0,0,0,0.5); border:2px solid var(--bg-card);}
+        .chat-float-bubble:hover { transform: scale(1.1); }
+        .bubble-close-btn { position:absolute; top:-5px; left:-5px; background:#444; color:white; border-radius:50%; padding:3px 5px; font-size:10px; cursor:pointer; box-shadow:0 2px 5px rgba(0,0,0,0.5); opacity:0; transition:0.2s;}
+        .chat-float-bubble:hover .bubble-close-btn { opacity:1; }
+
+        #floating-calc-btn { position: fixed; bottom: 85px; right: 20px; width: 55px; height: 55px; background: #9b59b6; color: white; border-radius: 50%; display: flex; justify-content: center; align-items: center; font-size: 24px; cursor: pointer; box-shadow: 0 5px 15px rgba(0,0,0,0.5); z-index: 9998; transition: right 0.3s cubic-bezier(0.4, 0, 0.2, 1), transform 0.2s;}
+        #floating-calc-btn:hover { transform: scale(1.1); }
+        
+        #calc-flotante { display:none; position:fixed; top:120px; right:100px; background:var(--bg-card); border:1px solid var(--border); padding:15px; border-radius:14px; z-index:9000; width:220px; box-shadow:0 10px 25px rgba(0,0,0,0.3); transition: right 0.3s cubic-bezier(0.4, 0, 0.2, 1);}
+        #calc-header { cursor:move; background: rgba(0,0,0,0.1); color: var(--text-muted); text-align:center; padding:6px; border-radius:6px; margin-bottom:10px; font-weight:bold; font-size:12px; }
+        .calc-btn { background: rgba(0,0,0,0.05); color: var(--text); border: 1px solid var(--border); padding:12px; font-size:16px; border-radius:6px; cursor:pointer; font-weight:bold; transition: 0.2s;}
+        .calc-btn:hover { background:var(--accent); color: white;}
+
+        .chat-list-item { display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: 12px; cursor: pointer; transition: 0.2s; border:1px solid transparent;}
+        .chat-list-item:hover { background: rgba(128,128,128,0.1); }
+        .chat-avatar { width: 45px; height: 45px; border-radius: 50%; display: flex; justify-content: center; align-items: center; font-size: 18px; font-weight: bold; color: white; flex-shrink: 0; box-shadow: 0 2px 5px rgba(0,0,0,0.3);}
+        .chat-info { flex: 1; overflow: hidden; }
+        .chat-name { font-size: 15px; font-weight: bold; color: var(--text); margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .chat-snippet { font-size: 12px; color: var(--text-muted); margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .chat-unread-dot { width: 12px; height: 12px; background: #3b82f6; border-radius: 50%; flex-shrink: 0; }
+
+        #chat-box { flex: 1; background: rgba(128,128,128,0.05); border-radius: 8px; padding: 10px; overflow-y: auto; margin-bottom: 10px; display: flex; flex-direction: column; gap: 10px;}
+        .chat-bubble { max-width: 85%; padding: 10px; border-radius: 12px; font-size: var(--chat-font-size); word-wrap: break-word; color: #fff;}
+        .chat-bubble.me { background: var(--accent); align-self: flex-end; border-bottom-right-radius: 2px; }
+        .chat-bubble.other { background: #374151; align-self: flex-start; border-bottom-left-radius: 2px; }
+        .btn-record { background: rgba(128,128,128,0.1); border: none; color: var(--text); border-radius: 50%; width: 40px; height: 40px; cursor: pointer; display: flex; justify-content: center; align-items: center; transition: 0.2s;}
+        
+        input[type="text"], input[type="number"], select { width: 100%; padding: 10px; border-radius: 8px; background: rgba(128,128,128,0.1); border: 1px solid var(--border); color: var(--text); box-sizing: border-box; transition: 0.3s;}
+        select option { background: var(--bg-card); color: var(--text); }
+        
+        .btn { padding: 10px; border-radius: 8px; border: none; font-weight: bold; cursor: pointer; background: var(--accent); color: white; transition: 0.2s;}
+        .btn:hover { filter: brightness(1.2); }
+        
+        #emoji-picker { display:none; position:absolute; bottom:65px; right:15px; background:var(--bg-card); border:1px solid var(--border); border-radius:8px; padding:10px; width:260px; flex-wrap:wrap; gap:5px; z-index:4000; box-shadow: 0 5px 15px rgba(0,0,0,0.5); max-height:220px; overflow-y:auto;}
+        .emoji-btn { background:transparent; border:none; font-size:18px; cursor:pointer; padding:3px; transition:0.2s;}
+        .emoji-btn:hover { transform: scale(1.2); }
+
+        .modal-pos { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); display: none; justify-content: center; align-items: center; z-index: 5000; }
+        .modal-pos-box { background: var(--bg-card); padding: 25px; border-radius: 12px; width: 400px; max-width: 95%; border: 1px solid var(--accent); max-height: 90vh; overflow-y: auto; text-align:left;}
+    </style>
+</head>
+<body class="layout-left theme-{{ me.get('prefs', {}).get('tema', 'dark') }}">
+    
+    <div id="offline-banner"><i class="fas fa-plug-circle-xmark"></i> Conexión interrumpida. Operando localmente.</div>
+    <audio id="sys-audio-player" style="display:none;"></audio>
+    <audio id="sys-comanda-player" style="display:none;" src="/static/tonos/alerta.mp3"></audio>
+
+    <div id="floating-calc-btn" onclick="document.getElementById('calc-flotante').style.display='block'"><i class="fas fa-calculator"></i></div>
+    <div id="calc-flotante">
+        <div id="calc-header">Calculadora <i class="fas fa-times" style="float:right; cursor:pointer;" onclick="document.getElementById('calc-flotante').style.display='none'"></i></div>
+        <input type="text" id="calc-display" disabled style="width:100%; text-align:right; font-size:22px; background: rgba(0,0,0,0.1); color:#2ecc71; margin-bottom:10px; padding:5px; border:1px solid var(--border); border-radius:6px;">
+        <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:5px;">
+            <button class="calc-btn" onclick="calcAction('7')">7</button><button class="calc-btn" onclick="calcAction('8')">8</button><button class="calc-btn" onclick="calcAction('9')">9</button><button class="calc-btn" style="background:#e74c3c; color:white;" onclick="calcAction('C')">C</button>
+            <button class="calc-btn" onclick="calcAction('4')">4</button><button class="calc-btn" onclick="calcAction('5')">5</button><button class="calc-btn" onclick="calcAction('6')">6</button><button class="calc-btn" style="background:#f39c12; color:white;" onclick="calcAction('/')">/</button>
+            <button class="calc-btn" onclick="calcAction('1')">1</button><button class="calc-btn" onclick="calcAction('2')">2</button><button class="calc-btn" onclick="calcAction('3')">3</button><button class="calc-btn" style="background:#f39c12; color:white;" onclick="calcAction('*')">*</button>
+            <button class="calc-btn" onclick="calcAction('0')">0</button><button class="calc-btn" onclick="calcAction('.')">.</button><button class="calc-btn" style="background:#2ecc71; color:white;" onclick="calcAction('=')">=</button><button class="calc-btn" style="background:#f39c12; color:white;" onclick="calcAction('-')">-</button>
+        </div>
+    </div>
+
+    <!-- BOTÓN MAESTRO DE CHAT MODIFICADO PARA ABRIR SIEMPRE LA LISTA -->
+    <div id="master-chat-btn" onclick="toggleChatPanel(true)"><i class="fas fa-comments"></i><span id="master-chat-badge" style="display:none;">0</span></div>
+    <div id="floating-chat-bubbles"></div>
+
+    {% set c_mods = session.get('empresa_modulos', {'archivos': True, 'punto_venta': True, 'contabilidad': True, 'configuracion': True, 'restaurante': True}) %}
+    {% set u_mods = me.get('modulos', {}) %}
+    
+    {% set m_arc = c_mods.get('archivos', True) and u_mods.get('archivos', True) %}
+    {% set m_pdv = c_mods.get('punto_venta', True) and u_mods.get('punto_venta', role.lower() in ['admin', 'creador', 'usuario/ventas', 'solo/ventas']) %}
+    {% set m_res = c_mods.get('restaurante', True) and u_mods.get('restaurante', True) %}
+
+    <nav id="master-nav">
+        <div class="toggle-bar" onclick="toggleNavMode()" title="Contraer/Expandir Menú"></div>
+
+        <div class="nav-top">
+            <div class="logo-container">
+                {% if sys and sys.logo %}
+                    <img src="/static/logos/{{ sys.logo }}" alt="Logo" onerror="this.onerror=null; this.src='/static/logos/logo.png'; setTimeout(() => { if(this.naturalWidth === 0) { this.style.display='none'; document.getElementById('dash-fb-logo').style.display='flex'; } }, 200);">
+                {% else %}
+                    <img src="/static/logos/logo.png" alt="Logo" onerror="this.onerror=null; this.src='/static/logo.png'; setTimeout(() => { if(this.naturalWidth === 0) { this.style.display='none'; document.getElementById('dash-fb-logo').style.display='flex'; } }, 200);">
+                {% endif %}
+                
+                <div id="dash-fb-logo" style="display:none; flex-direction:column; align-items:center; justify-content:center; width:100%; margin-top:5px;">
+                    <i class="fas fa-chart-line" style="font-size: 28px; color: #3b82f6; margin-bottom:2px; filter: drop-shadow(0 2px 4px rgba(0,0,0,0.5));"></i>
+                    <span style="font-size: 20px; font-weight: 900; color: var(--text); letter-spacing: 1px;">CISTek's</span>
+                </div>
+            </div>
+            
+            <div class="nav-widget-reloj" id="nav-widget-reloj" style="display:none;">
+                <div class="nav-fecha" id="nav-reloj-fecha">Cargando...</div>
+                <div class="nav-hora" id="nav-reloj-hora">00:00<small id="nav-reloj-ap"></small></div>
+                <div class="nav-clima"><i class="fas fa-cloud" id="nav-w-icon"></i> <span id="nav-w-temp">--°C</span></div>
+            </div>
+            
+            <div class="user-info-box" style="text-align:center;">
+                <h2 style="color:#f1c40f; margin:0; font-size:16px;">{{ usuario }}</h2><small style="color:var(--text-muted); font-size:10px;">{{ role }}</small>
+            </div>
+        </div>
+        
+        <div class="nav-scroll">
+            <div class="nav-item active" title="Dashboard Operativo" onclick="cargarModulo('/inicio', this)"><i class="fas fa-desktop"></i> <span>Dashboard Operativo</span></div>
+            <div class="nav-item" title="Mi Panel de Usuario" onclick="cargarModulo('/usuario', this)" style="color:#f1c40f;"><i class="fas fa-user-circle"></i> <span>Mi Panel Usuario</span></div>
+            <div class="nav-item" title="Personalizar Aspecto" onclick="document.getElementById('modal-apariencia').style.display='flex'" style="color:#9b59b6;"><i class="fas fa-paint-brush"></i> <span>Personalizar UI</span></div>
+            
+            <div style="margin: 5px 0; border-bottom: 1px solid var(--border);"></div>
+
+            {% if m_arc %}<div class="nav-item" title="Almacén de Archivos" onclick="cargarModulo('/archivos', this)" style="color:#e67e22;"><i class="fas fa-folder-open"></i> <span>Almacén Archivos</span></div>{% endif %}
+            {% if m_pdv %}<div class="nav-item" title="Punto de Venta" onclick="cargarModulo('/punto_venta', this)" style="color:#3498db;"><i class="fas fa-cash-register"></i> <span>Punto de Venta</span></div>{% endif %}
+            {% if m_res %}<div class="nav-item" title="Restaurante & Menú" onclick="cargarModulo('/restaurante', this)" style="color:#e74c3c;"><i class="fas fa-utensils"></i> <span>Restaurante & Menú</span></div>{% endif %}
+            <div class="nav-item" title="Calendario Tareas" onclick="cargarModulo('/calendario', this)"><i class="fas fa-calendar-alt"></i> <span>Calendario</span></div>
+            
+            {% if role.lower() in ['admin', 'creador'] %}
+            <div style="margin: 5px 0; border-bottom: 1px solid var(--border);"></div>
+            <div class="nav-item" title="Contabilidad" onclick="cargarModulo('/contabilidad', this)" style="color:#10b981;"><i class="fas fa-book"></i> <span>Contabilidad</span></div>
+            <div class="nav-item" title="Configuración" onclick="cargarModulo('/admin', this)" style="color:#2ecc71;"><i class="fas fa-shield-alt"></i> <span>Configuración</span></div>
+            {% endif %}
+
+            <div style="margin: 5px 0; border-bottom: 1px solid var(--border);"></div>
+            {% if session.empresa_correo == 'cisteksistem@gmail.com' %}
+            <div class="nav-item" title="Soporte Técnico" onclick="abrirHelpdeskAdmin()" style="color:#1abc9c;"><i class="fas fa-headset"></i> <span>Bandeja HelpDesk</span></div>
+            {% else %}
+            <div class="nav-item" title="Solicitar Soporte" onclick="solicitarSoporte()" style="color:#1abc9c;"><i class="fas fa-life-ring"></i> <span>Soporte CISTek</span></div>
+            {% endif %}
+        </div>
+
+        <div class="nav-footer">
+            <div class="nav-item" title="Tomar Break" onclick="document.getElementById('modal-break').style.display='flex'" style="color:#f39c12; margin:0 5px 10px 5px; padding:10px;"><i class="fas fa-coffee"></i> <span>Break</span></div>
+            <button class="btn" title="Cerrar Sesión de Empleado" style="background:#e74c3c; width:100%; border-radius:8px; padding:12px;" onclick="window.location.href='/logout_usuario'"><i class="fas fa-sign-out-alt"></i> Salida</button>
+        </div>
+    </nav>
+
+    <div id="main-container"><iframe id="modulo-frame" src="/inicio"></iframe></div>
+
+    <div id="chat-panel">
+        <div id="chat-list-view" style="display:flex; flex-direction:column; height:100%;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px;">
+                <h2 style="margin:0; font-size:24px; color:var(--text);">Chats</h2>
+                <i class="fas fa-times" style="color:var(--text-muted); cursor:pointer; font-size:18px; padding:5px; background:rgba(128,128,128,0.1); border-radius:50%; width:30px; height:30px; display:flex; justify-content:center; align-items:center;" onclick="toggleChatPanel(true)"></i>
+            </div>
+            <div style="position:relative; margin-bottom:15px;">
+                <i class="fas fa-search" style="position:absolute; left:15px; top:12px; color:#888;"></i>
+                <input type="text" id="chat-search" placeholder="Buscar" style="width:100%; padding:10px 10px 10px 40px; border-radius:20px; border:none;" oninput="renderizarListaChats()">
+            </div>
+            <div id="chat-users-list" style="overflow-y:auto; flex:1; padding-right:5px; display:flex; flex-direction:column; gap:4px;"></div>
+        </div>
+
+        <div id="chat-thread-view" style="display:none; flex-direction:column; height:100%;">
+            <div style="display:flex; align-items:center; gap:12px; margin-bottom:10px; border-bottom:1px solid var(--border); padding-bottom:15px;">
+                <i class="fas fa-arrow-left" onclick="volverListaChats()" style="cursor:pointer; font-size:20px; color:var(--accent);"></i>
+                <div id="chat-thread-avatar" class="chat-avatar" style="width:35px; height:35px; font-size:14px; margin-left:5px;"></div>
+                <h3 id="chat-thread-title" style="margin:0; color:var(--text); font-size:16px;">Usuario</h3>
+                <div style="margin-left:auto; display:flex; align-items:center; gap:5px;">
+                    <i class="fas fa-trash" style="color:#e74c3c; cursor:pointer; font-size:14px; padding:5px; background:rgba(231,76,60,0.1); border-radius:50%; width:30px; height:30px; display:flex; justify-content:center; align-items:center;" onclick="borrarChatActual()" title="Borrar historial"></i>
+                    <i class="fas fa-times" style="color:var(--text-muted); cursor:pointer; font-size:18px; padding:5px; background:rgba(128,128,128,0.1); border-radius:50%; width:30px; height:30px; display:flex; justify-content:center; align-items:center;" onclick="toggleChatPanel(true)"></i>
+                </div>
+            </div>
+            <div id="chat-box"></div>
+            <div id="emoji-picker"></div>
+            <div style="display:flex; gap:5px; align-items:center;">
+                <button class="btn" style="width:auto; padding:8px; border-radius:20px; background:rgba(128,128,128,0.1); color:var(--text);" onclick="toggleEmojis()">😀</button>
+                <input type="text" id="chat-input" placeholder="Escribe aquí..." style="border-radius:20px; border:none;" onkeypress="if(event.key==='Enter') enviarMsg()">
+                <button id="btn-record-voice" class="btn-record" style="border-radius:50%;" onclick="toggleRecording()"><i class="fas fa-microphone"></i></button>
+                <button class="btn" style="width:auto; border-radius:50%; width:40px; height:40px; padding:0; display:flex; justify-content:center; align-items:center;" onclick="enviarMsg()"><i class="fas fa-paper-plane"></i></button>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL APARIENCIA (CON SELECTOR DE SONIDO DE CHAT) -->
+    <div id="modal-apariencia" class="modal-pos">
+        <div class="modal-pos-box">
+            <h3 style="color:#9b59b6; margin-top:0; text-align:center;"><i class="fas fa-paint-brush"></i> Personalizar Entorno</h3>
+            
+            <label style="font-size:12px; color:var(--text-muted); display:block; margin-bottom:5px;"><i class="fas fa-moon"></i> Tema Visual:</label>
+            <select id="pref-tema">
+                <option value="dark">Modo Oscuro (Predeterminado)</option>
+                <option value="light">Modo Claro (Día)</option>
+            </select>
+
+            <label style="font-size:12px; color:var(--text-muted); margin-top:15px; display:block; margin-bottom:5px;"><i class="fas fa-border-all"></i> Ubicación del Menú:</label>
+            <select id="pref-layout">
+                <option value="layout-left">Izquierda (Panel Clásico)</option>
+                <option value="layout-right">Derecha (Panel Inverso)</option>
+                <option value="layout-bottom">Abajo (Tipo Barra de Windows)</option>
+            </select>
+
+            <label style="font-size:12px; color:var(--text-muted); margin-top:15px; display:block; margin-bottom:5px;"><i class="fas fa-text-height"></i> Tamaño Letra del Chat (px):</label>
+            <input type="number" id="pref-chat-size" value="12" min="10" max="24">
+
+            <label style="font-size:12px; color:var(--text-muted); margin-top:15px; display:block; margin-bottom:5px;"><i class="fas fa-bell"></i> Sonido de Notificación (Chat):</label>
+            <div style="display:flex; gap:5px; align-items:center;">
+                <select id="pref-chat-snd" style="margin:0; flex:1;">
+                    <option value="">Silencio / Sin Sonido</option>
+                </select>
+                <button class="btn" style="width:auto; background:#2ecc71; padding:10px;" onclick="let s=document.getElementById('pref-chat-snd').value; if(s){ let p=document.getElementById('sys-audio-player'); p.src='/static/tonos/'+s; p.play().catch(e=>{}); }"><i class="fas fa-play"></i></button>
+            </div>
+
+            <button class="btn" style="background:#9b59b6; color:#fff; margin-top:20px;" onclick="guardarPreferenciasVisuales()">APLICAR CAMBIOS</button>
+            <button class="btn" style="background:transparent; border:1px solid #444; color:var(--text); margin-top:5px;" onclick="document.getElementById('modal-apariencia').style.display='none'">CANCELAR</button>
+        </div>
+    </div>
+
+    <!-- MODAL PARA TOMAR BREAK -->
+    <div id="modal-break" class="modal-pos">
+        <div class="modal-pos-box" style="width:350px; text-align:center;">
+            <h3 style="color:#f39c12; margin-top:0;"><i class="fas fa-coffee"></i> Iniciar Descanso</h3>
+            <label style="font-size:12px; color:var(--text-muted); display:block; text-align:left; margin-bottom:5px;">Motivo del Break:</label>
+            <select id="break-motivo-input">
+                <option value="Comida">Hora de Comida</option>
+                <option value="Baño">Ir al Baño</option>
+                <option value="Descanso">Descanso Rápido</option>
+                <option value="Diligencia">Diligencia Externa</option>
+                <option value="Otro">Otro Motivo</option>
+            </select>
+            <button class="btn" style="background:#f39c12; color:#000; margin-top:15px;" onclick="iniciarBreak()">REGISTRAR SALIDA</button>
+            <button class="btn" style="background:transparent; border:1px solid #444; color:var(--text); margin-top:5px;" onclick="document.getElementById('modal-break').style.display='none'">CANCELAR</button>
+        </div>
+    </div>
+
+    <!-- MODAL HELPDESK CISTEK ADMIN -->
+    <div id="modal-helpdesk-admin" class="modal-pos">
+        <div class="modal-pos-box" style="width:600px;">
+            <h3 style="color:#1abc9c; margin-top:0;"><i class="fas fa-headset"></i> Tickets de Soporte</h3>
+            <div id="hd-lista-tickets" style="max-height:300px; overflow-y:auto; margin-bottom:15px;"></div>
+            <button class="btn" style="background:#444;" onclick="document.getElementById('modal-helpdesk-admin').style.display='none'">CERRAR</button>
+        </div>
+    </div>
+
+    <div id="toast-container" style="position:fixed; top:20px; right:20px; z-index:9999; display:flex; flex-direction:column; gap:10px;"></div>
+
+    <script>
+        const socket = io(); const miNombre = "{{ usuario }}";
+        
+        let misPrefs = {}; 
+        let chat_sidebar_local = []; 
+        let mensajes_actuales = []; 
+        let usuariosSistema = []; 
+        let chatActual = null; 
+        let noLeidos = {};
+        let activeBubblesMap = {}; 
+        
+        let chat_offset = 0; 
+        let chat_total = 0; 
+        let cargando_historial = false;
+
+        let formatoReloj = '12';
+        let helpdeskTickets = [];
+
+        const diasSemana = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+        const meses = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+
+        window.showToast = function(title, msg) {
+            let tc = document.getElementById('toast-container');
+            let t = document.createElement('div');
+            t.style.background = 'var(--bg-card)'; t.style.borderLeft = '4px solid var(--accent)';
+            t.style.padding = '15px'; t.style.borderRadius = '8px'; t.style.boxShadow = '0 5px 15px rgba(0,0,0,0.5)';
+            t.style.color = 'var(--text)'; t.style.width = '250px';
+            t.innerHTML = `<strong style="display:block; color:var(--accent); font-size:14px; margin-bottom:5px;">${title}</strong><span style="font-size:12px; color:var(--text-muted);">${msg}</span>`;
+            tc.appendChild(t); setTimeout(() => { t.style.opacity = '0'; setTimeout(() => t.remove(), 300); }, 3000);
+        }
+
+        async function fetchWeather() {
+            try { let lat = 18.8942, lon = -96.9353;
+                let res = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current_weather=true`); let data = await res.json();
+                if(data.current_weather) {
+                    document.getElementById('nav-w-temp').innerText = Math.round(data.current_weather.temperature) + " °C";
+                    let code = data.current_weather.weathercode; let icon = "fa-sun";
+                    if(code > 0 && code <= 3) icon = "fa-cloud-sun"; if(code >= 45 && code <= 48) icon = "fa-smog";
+                    if(code >= 51 && code <= 67) icon = "fa-cloud-rain"; if(code >= 71) icon = "fa-bolt";
+                    document.getElementById('nav-w-icon').className = "fas " + icon;
+                }
+            } catch(e) { }
+        }
+        fetchWeather(); setInterval(fetchWeather, 600000);
+        
+        setInterval(() => { 
+            const d = new Date(); 
+            document.getElementById('nav-reloj-fecha').innerText = `${diasSemana[d.getDay()]} ${d.getDate()} ${meses[d.getMonth()]}`;
+            let h = d.getHours(), m = d.getMinutes(); let ap = '';
+            if(formatoReloj === '12') { ap = h >= 12 ? 'PM' : 'AM'; h = h % 12; h = h ? h : 12; }
+            document.getElementById('nav-reloj-hora').innerHTML = `${h<10?'0'+h:h}:${m<10?'0'+m:m}<small>${ap}</small>`; 
+        }, 1000);
+
+        socket.on('disconnect', () => { document.getElementById('offline-banner').style.display = 'block'; });
+        socket.on('connect', () => { document.getElementById('offline-banner').style.display = 'none'; socket.emit('join', { nombre_equipo: miNombre }); });
+        window.emitOrQueue = function(e, d) { socket.emit(e, d); };
+
+        function toggleNavMode() { document.body.classList.toggle('icons-only'); }
+
+        function guardarPreferenciasVisuales() {
+            let t = document.getElementById('pref-tema').value;
+            let l = document.getElementById('pref-layout').value;
+            let s = document.getElementById('pref-chat-size').value;
+            let snd = document.getElementById('pref-chat-snd').value;
+            let pObj = { tema: t, layout: l, chat_size: s, chat_snd: snd };
+            socket.emit('guardar_preferencias_usuario', pObj);
+            aplicarMisPrefs(pObj); 
+            document.getElementById('modal-apariencia').style.display = 'none';
+        }
+
+        function aplicarMisPrefs(p) { 
+            document.body.classList.remove('layout-left', 'layout-right', 'layout-bottom', 'theme-light', 'theme-dark');
+            document.body.classList.add(p.layout || 'layout-left');
+            
+            let isLight = p.tema === 'light';
+            document.body.classList.add(isLight ? 'theme-light' : 'theme-dark');
+
+            if(p.chat_size) document.documentElement.style.setProperty('--chat-font-size', p.chat_size + 'px');
+            if(p.formato_hora) formatoReloj = p.formato_hora;
+            
+            misPrefs = p;
+
+            try { 
+                // ENVIAR SEÑAL A LAS OTRAS PANTALLAS (iFrame)
+                document.getElementById('modulo-frame').contentWindow.postMessage({action: 'change_theme', tema: p.tema}, '*');
+                document.getElementById('modulo-frame').contentWindow.actualizarReloj(p); 
+            } catch(e){}
+            
+            document.getElementById('pref-tema').value = p.tema || 'dark';
+            document.getElementById('pref-layout').value = p.layout || 'layout-left';
+            document.getElementById('pref-chat-size').value = p.chat_size || '12';
+            if(document.getElementById('pref-chat-snd')) document.getElementById('pref-chat-snd').value = p.chat_snd || '';
+        }
+
+        function iniciarBreak() {
+            let m = document.getElementById('break-motivo-input').value;
+            socket.emit('registrar_break_usuario', {motivo: m});
+            document.getElementById('modal-break').style.display = 'none';
+            showToast("Descanso Iniciado", "Tu salida ha sido registrada.");
+        }
+
+        function solicitarSoporte() {
+            let desc = prompt("Describe el problema que estás experimentando para que CISTek te ayude:");
+            if(desc) { socket.emit('solicitar_soporte_cistek', {asunto: desc}); showToast("HelpDesk", "Tu solicitud ha sido enviada a CISTek. Pronto abrirán un chat contigo."); }
+        }
+
+        function abrirHelpdeskAdmin() { document.getElementById('modal-helpdesk-admin').style.display = 'flex'; renderHelpdeskAdmin(); }
+        function renderHelpdeskAdmin() {
+            let c = document.getElementById('hd-lista-tickets'); c.innerHTML = ''; let activos = 0;
+            helpdeskTickets.slice().reverse().forEach(t => {
+                if(t.estado !== 'Resuelto') {
+                    activos++;
+                    let btn = t.estado === 'Abierto' ? `<button class="btn" style="background:#3498db; width:auto; padding:5px 10px; font-size:11px;" onclick="socket.emit('aceptar_ticket_soporte', {id:'${t.id}'}); abrirChatPrivado('${t.usuario}')">Aceptar y Abrir Chat</button>` : `<button class="btn" style="background:#2ecc71; width:auto; padding:5px 10px; font-size:11px;" onclick="socket.emit('cerrar_ticket_soporte', {id:'${t.id}'})">Cerrar Ticket</button>`;
+                    c.innerHTML += `<div style="background:rgba(128,128,128,0.1); padding:10px; border-left:4px solid #1abc9c; margin-bottom:10px; border-radius:4px;"><div style="display:flex; justify-content:space-between;"><b>${t.empresa} (${t.usuario})</b> <span style="color:var(--text-muted); font-size:11px;">${t.fecha_hora}</span></div><p style="margin:5px 0; font-size:12px;">${t.asunto}</p><div style="text-align:right;">${btn}</div></div>`;
+                }
+            });
+            if(activos === 0) c.innerHTML = '<p style="text-align:center; color:var(--text-muted);">No hay tickets pendientes.</p>';
+        }
+        socket.on('actualizar_helpdesk', db => { helpdeskTickets = db; renderHelpdeskAdmin(); });
+
+        function stringToColor(str) { let hash = 0; for (let i = 0; i < str.length; i++) { hash = str.charCodeAt(i) + ((hash << 5) - hash); } let c = (hash & 0x00FFFFFF).toString(16).toUpperCase(); return '#' + '00000'.substring(0, 6 - c.length) + c; }
+        function timeAgo(tsSeconds) { if(!tsSeconds) return ''; let seconds = Math.floor((Date.now()/1000) - tsSeconds); if(seconds < 60) return 'Ahora'; let minutes = Math.floor(seconds/60); if(minutes < 60) return minutes + ' min'; let hours = Math.floor(minutes/60); if(hours < 24) return hours + ' h'; let days = Math.floor(hours/24); if(days < 7) return days + ' d'; let weeks = Math.floor(days/7); return weeks + ' sem'; }
+
+        function toggleChatPanel(fromMainBtn = false) { 
+            const p = document.getElementById('chat-panel'); 
+            
+            if(fromMainBtn) {
+                p.classList.toggle('open');
+                if(p.classList.contains('open')) {
+                    chatActual = null; 
+                    document.getElementById('chat-thread-view').style.display = 'none'; 
+                    document.getElementById('chat-list-view').style.display = 'flex'; 
+                    renderizarListaChats();
+                }
+            } else {
+                p.classList.add('open');
+            }
+            
+            let offsetR = p.classList.contains('open') ? (p.offsetWidth + 20) : 20;
+            
+            document.getElementById('master-chat-btn').style.right = offsetR + 'px'; 
+            document.getElementById('floating-chat-bubbles').style.right = offsetR + 'px';
+            
+            let cBtn = document.getElementById('floating-calc-btn'); 
+            if(cBtn) cBtn.style.right = offsetR + 'px';
+            
+            let calcBox = document.getElementById('calc-flotante');
+            if (calcBox) {
+                let baseRight = 100;
+                calcBox.style.right = (offsetR > 20 ? offsetR + 80 : baseRight) + 'px';
+            }
+            
+            if(p.classList.contains('open')) { 
+                if(chatActual) { 
+                    if(noLeidos[chatActual]) { 
+                        noLeidos[chatActual] = 0; 
+                        actualizarBadgeMaestro(); 
+                        socket.emit('marcar_chat_leido', {conversacion: chatActual}); 
+                    } 
+                } 
+            } 
+        }
+        
+        socket.on('init_data', (data) => { 
+            if(data.chat_sidebar) { chat_sidebar_local = data.chat_sidebar; } 
+            if(data.no_leidos) { noLeidos = data.no_leidos; actualizarBadgeMaestro(); }
+
+            if(data.usuarios) { usuariosSistema = data.usuarios.filter(u => u !== miNombre); renderizarListaChats(); } 
+            if(data.me && data.me.prefs) { misPrefs = data.me.prefs; } 
+            if(data.tonos) {
+                let sel = document.getElementById('pref-chat-snd');
+                if(sel) {
+                    sel.innerHTML = '<option value="">Silencio / Sin Sonido</option>';
+                    data.tonos.forEach(t => { sel.innerHTML += `<option value="${t}">${t}</option>`; });
+                    if(misPrefs && misPrefs.chat_snd) sel.value = misPrefs.chat_snd;
+                }
+            }
+            if(data.me && data.me.prefs) { aplicarMisPrefs(misPrefs); } 
+            if(data.helpdesk) { helpdeskTickets = data.helpdesk; renderHelpdeskAdmin(); }
+        });
+
+        socket.on('usuarios_chat_actualizados', (usrs) => {
+            usuariosSistema = usrs.filter(u => u !== miNombre);
+            renderizarListaChats();
+        });
+        
+        function calcAction(val) { let disp = document.getElementById('calc-display'); if(val === 'C') disp.value = ''; else if(val === '=') { try { disp.value = eval(disp.value); } catch(e){ disp.value='Error'; } } else disp.value += val; }
+        dragElement(document.getElementById("calc-flotante"));
+        function dragElement(elmnt) { var pos1 = 0, pos2 = 0, pos3 = 0, pos4 = 0; document.getElementById("calc-header").onmousedown = dragMouseDown; function dragMouseDown(e) { e.preventDefault(); pos3 = e.clientX; pos4 = e.clientY; document.onmouseup = closeDragElement; document.onmousemove = elementDrag; } function elementDrag(e) { e.preventDefault(); pos1 = pos3 - e.clientX; pos2 = pos4 - e.clientY; pos3 = e.clientX; pos4 = e.clientY; elmnt.style.top = (elmnt.offsetTop - pos2) + "px"; elmnt.style.left = (elmnt.offsetLeft - pos1) + "px"; } function closeDragElement() { document.onmouseup = null; document.onmousemove = null; } }
+
+        function cargarModulo(ruta, btn) { 
+            document.querySelectorAll('.nav-item').forEach(b => b.classList.remove('active')); btn.classList.add('active'); 
+            document.getElementById('modulo-frame').src = ruta; 
+            
+            if(ruta !== '/inicio' && !document.body.className.includes('layout-bottom') && !document.body.className.includes('icons-only')) { 
+                document.getElementById('nav-widget-reloj').style.display = 'block'; 
+            } else { 
+                document.getElementById('nav-widget-reloj').style.display = 'none'; 
+            }
+            
+            if(window.innerWidth < 768 && !document.body.className.includes('layout-bottom')) { document.body.classList.add('icons-only'); }
+        }
+        
+        function getLastMessageInfo(user) {
+            let msg = chat_sidebar_local.find(m => {
+                let cId = m.destino === 'GENERAL' ? 'GENERAL' : (m.emisor === miNombre ? m.destino : m.emisor);
+                return cId === user;
+            });
+            return msg || null;
+        }
+
+        function renderizarListaChats() {
+            let container = document.getElementById('chat-users-list'); if(!container) return; container.innerHTML = '';
+            let chatItems = [];
+            chatItems.push({ id: 'GENERAL', name: 'Chat General', lastMsg: getLastMessageInfo('GENERAL') });
+            usuariosSistema.forEach(u => { chatItems.push({ id: u, name: u, lastMsg: getLastMessageInfo(u) }); });
+            
+            let generalChat = chatItems.find(c => c.id === 'GENERAL');
+            let otrosChats = chatItems.filter(c => c.id !== 'GENERAL');
+            otrosChats.sort((a, b) => { let tsA = a.lastMsg ? a.lastMsg.ts : 0; let tsB = b.lastMsg ? b.lastMsg.ts : 0; return tsB - tsA; });
+            chatItems = [generalChat, ...otrosChats];
+            
+            let filter = document.getElementById('chat-search').value.toLowerCase();
+            chatItems.forEach(item => {
+                if(filter && !item.name.toLowerCase().includes(filter)) return;
+                let snippet = 'Sin mensajes aún'; let timeStr = ''; let unread = noLeidos[item.id] > 0; let isGeneral = item.id === 'GENERAL';
+                if(item.lastMsg) { let prefix = item.lastMsg.emisor === miNombre ? 'Tú: ' : ''; let content = item.lastMsg.mensaje.includes('<audio') ? '🎤 Voz' : item.lastMsg.mensaje; snippet = prefix + content; timeStr = ' · ' + timeAgo(item.lastMsg.ts); }
+                let fontW = unread ? 'font-weight:bold; color:var(--text);' : ''; let dotHTML = unread ? `<div class="chat-unread-dot"></div>` : '';
+                let avatarHTML = isGeneral ? `<div class="chat-avatar" style="background: linear-gradient(135deg, #3498db, #8e44ad);"><i class="fas fa-users"></i></div>` : `<div class="chat-avatar" style="background:${stringToColor(item.id)};">${item.id.substring(0,2).toUpperCase()}</div>`;
+                container.innerHTML += `<div class="chat-list-item" data-name="${item.name}" onclick="abrirChatPrivado('${item.id}')">${avatarHTML}<div class="chat-info"><h4 class="chat-name">${item.name}</h4><p class="chat-snippet" style="${fontW}">${snippet}${timeStr}</p></div>${dotHTML}</div>`;
+            });
+        }
+
+        // ==========================================
+        // MOTOR DE PAGINACIÓN DE CHAT
+        // ==========================================
+        function abrirChatPrivado(usr) { 
+            if(!usr) return; chatActual = usr; 
+            
+            if(usr !== 'GENERAL') activeBubblesMap[usr] = true;
+            if(noLeidos[usr]) { noLeidos[usr] = 0; socket.emit('marcar_chat_leido', {conversacion: usr}); }
+            
+            document.getElementById('chat-list-view').style.display = 'none'; 
+            document.getElementById('chat-thread-view').style.display = 'flex';
+            document.getElementById('chat-thread-title').innerText = usr === 'GENERAL' ? 'Chat General' : usr;
+            let ava = document.getElementById('chat-thread-avatar');
+            if(usr === 'GENERAL') { ava.style.background = 'linear-gradient(135deg, #3498db, #8e44ad)'; ava.innerHTML = '<i class="fas fa-users"></i>'; } else { ava.style.background = stringToColor(usr); ava.innerHTML = usr.substring(0,2).toUpperCase(); }
+            
+            actualizarBadgeMaestro(); 
+            if(!document.getElementById('chat-panel').classList.contains('open')) toggleChatPanel(false);
+
+            chat_offset = 0; 
+            mensajes_actuales = [];
+            document.getElementById('chat-box').innerHTML = '<div style="text-align:center; padding:20px; color:var(--accent);"><i class="fas fa-spinner fa-spin"></i> Cargando...</div>';
+            socket.emit('solicitar_historial_chat', {conversacion: usr, offset: 0});
+        }
+
+        socket.on('historial_chat_recibido', (data) => {
+            if(data.conversacion !== chatActual) return;
+            cargando_historial = false;
+            chat_total = data.total;
+            
+            if(data.offset === 0) { mensajes_actuales = data.mensajes; } else { mensajes_actuales = data.mensajes.concat(mensajes_actuales); }
+            renderizarChatActual(data.offset > 0); 
+        });
+
+        function cargarMasMensajes() {
+            if(cargando_historial) return;
+            cargando_historial = true;
+            chat_offset += 10;
+            document.getElementById('btn-cargar-mas').innerHTML = '<i class="fas fa-spinner fa-spin"></i> Cargando...';
+            socket.emit('solicitar_historial_chat', {conversacion: chatActual, offset: chat_offset});
+        }
+        
+        function volverListaChats() { chatActual = null; document.getElementById('chat-thread-view').style.display = 'none'; document.getElementById('chat-list-view').style.display = 'flex'; renderizarListaChats(); }
+
+        function borrarChatActual() {
+            if(!chatActual) return;
+            if(confirm('¿Eliminar todos los mensajes de esta conversación? Solo se ocultarán para ti.')) {
+                if(chatActual === 'GENERAL') {
+                    if("{{ role }}".toLowerCase() === 'admin' || "{{ role }}".toLowerCase() === 'creador') { emitOrQueue('borrar_chat_general', {}); } else { alert("Solo los administradores pueden borrar el chat general."); }
+                } else { emitOrQueue('borrar_chat_privado', {otro_usuario: chatActual}); }
+            }
+        }
+
+        function renderizarChatActual(mantenerScroll = false) { 
+            const b = document.getElementById('chat-box'); if(!b) return; 
+            let oldHeight = b.scrollHeight;
+            b.innerHTML = ''; let currentDate = ''; if(!chatActual) return;
+            
+            if(mensajes_actuales.length < chat_total) {
+                b.innerHTML = `<div id="btn-cargar-mas" style="text-align:center; padding:10px; cursor:pointer; color:var(--accent); font-size:11px; font-weight:bold; background:rgba(59, 130, 246, 0.1); border-radius:8px; margin-bottom:10px;" onclick="cargarMasMensajes()"><i class="fas fa-history"></i> Cargar mensajes anteriores...</div>`;
+            } else if(mensajes_actuales.length === 0) {
+                b.innerHTML = `<div style="text-align:center; color:var(--text-muted); font-size:11px; margin-top:20px;"><i class="fas fa-comment-slash"></i> Sin mensajes previos.</div>`;
+            }
+
+            mensajes_actuales.forEach(m => { 
+                if(m.fecha !== currentDate) { currentDate = m.fecha; b.innerHTML += `<div class="chat-date-separator" style="text-align:center; font-size:10px; color:var(--text-muted); margin:5px 0;">${currentDate}</div>`; } 
+                let isMe = m.emisor === miNombre; let cls = isMe ? 'me' : 'other'; let n = !isMe ? `<strong style="font-size:10px; color:#f1c40f; display:block; margin-bottom:3px;">${m.emisor}</strong>` : ''; 
+                let delBtn = ''; let timeDiff = Math.abs((Date.now()/1000) - m.ts); if(isMe && m.ts && timeDiff < 60) { delBtn = `<i class="fas fa-trash" style="cursor:pointer; color:#ff4c4c; font-size:11px; margin-left:5px;" onclick="socket.emit('eliminar_mensaje_chat', {id: '${m.id}'})"></i>`; } 
+                let check = isMe ? (m.leido ? '<i class="fas fa-check-double" style="color:#3498db; margin-left:5px; font-size:10px;"></i>' : '<i class="fas fa-check" style="color:var(--text-muted); margin-left:5px; font-size:10px;"></i>') : '';
+                b.innerHTML += `<div class="chat-bubble ${cls}">${n}${m.mensaje}<div style="font-size:9px; text-align:right; margin-top:3px; opacity:0.8;">${m.hora} ${delBtn} ${check}</div></div>`; 
+            }); 
+            
+            if(mantenerScroll) { b.scrollTop = b.scrollHeight - oldHeight; } else { b.scrollTop = b.scrollHeight; }
+        }
+
+        socket.on('fuerza_recarga_chat', (data) => {
+            if(chatActual === data.conversacion) {
+                chat_offset = 0; socket.emit('solicitar_historial_chat', {conversacion: chatActual, offset: 0});
+            }
+        });
+
+        function enviarMsg() { const msg = document.getElementById('chat-input').value; if(msg && chatActual) { socket.emit('enviar_mensaje_chat', {emisor: miNombre, destino: chatActual, mensaje: msg}); document.getElementById('chat-input').value = ''; ep.style.display='none'; } }
+        
+        window.cerrarBurbujaFlotante = function(usr) {
+            delete activeBubblesMap[usr]; noLeidos[usr] = 0; actualizarBadgeMaestro();
+            if(document.getElementById('chat-list-view').style.display !== 'none') renderizarListaChats();
+        };
+
+        function actualizarBadgeMaestro() { 
+            let totalNoLeidos = Object.values(noLeidos).reduce((a,b)=>a+b,0); 
+            let mb = document.getElementById('master-chat-badge'); 
+            if(totalNoLeidos > 0) { mb.style.display = 'block'; mb.innerText = totalNoLeidos; } else { mb.style.display = 'none'; } 
+            
+            let container = document.getElementById('floating-chat-bubbles'); container.innerHTML = ''; let activeBubblesCount = 0;
+            
+            for(let usr in activeBubblesMap) {
+                activeBubblesCount++; let currentUnread = noLeidos[usr] || 0; let userInitial = usr === 'GENERAL' ? '<i class="fas fa-users"></i>' : usr.substring(0,2).toUpperCase(); let bgCol = usr === 'GENERAL' ? 'linear-gradient(135deg, #3498db, #8e44ad)' : stringToColor(usr); let unreadBadge = currentUnread > 0 ? `<span style="position:absolute; top:-5px; right:-5px; background:#e74c3c; color:white; font-size:11px; padding:2px 5px; border-radius:10px; font-weight:bold; border:2px solid var(--bg-card);">${currentUnread}</span>` : '';
+                container.innerHTML += `<div class="chat-float-bubble" style="background:${bgCol};" onclick="abrirChatPrivado('${usr}')"><span style="font-weight:bold; color:white; font-size:16px;">${userInitial}</span>${unreadBadge}<i class="fas fa-times bubble-close-btn" onclick="event.stopPropagation(); window.cerrarBurbujaFlotante('${usr}')" title="Cerrar burbuja"></i></div>`;
+            }
+            
+            let p = document.getElementById('chat-panel'); let offsetR = p.classList.contains('open') ? (p.offsetWidth + 20) : 20;
+            document.getElementById('master-chat-btn').style.right = offsetR + 'px'; document.getElementById('floating-chat-bubbles').style.right = offsetR + 'px';
+            let calcBtn = document.getElementById('floating-calc-btn'); if(calcBtn) calcBtn.style.right = offsetR + 'px';
+        }
+        
+        socket.on('recibir_mensaje_chat', (data) => { 
+            let isMe = data.emisor === miNombre; let cId = data.destino === 'GENERAL' ? 'GENERAL' : (isMe ? data.destino : data.emisor); 
+            
+            let existe = false;
+            for(let i=0; i<chat_sidebar_local.length; i++) {
+                let m = chat_sidebar_local[i]; let mId = m.destino === 'GENERAL' ? 'GENERAL' : (m.emisor === miNombre ? m.destino : m.emisor);
+                if(mId === cId) { chat_sidebar_local[i] = data; existe = true; break; }
+            }
+            if(!existe) chat_sidebar_local.push(data);
+
+            if(cId !== 'GENERAL') activeBubblesMap[cId] = true;
+
+            if(cId === chatActual && document.getElementById('chat-panel').classList.contains('open')) { 
+                mensajes_actuales.push(data); chat_total++; renderizarChatActual(); 
+                if(!isMe) socket.emit('marcar_chat_leido', {conversacion: chatActual});
+            } else { if(!isMe) { noLeidos[cId] = (noLeidos[cId] || 0) + 1; } } 
+            
+            actualizarBadgeMaestro();
+            if(document.getElementById('chat-list-view').style.display !== 'none') { renderizarListaChats(); }
+            if(!isMe && misPrefs.chat_snd) { let a = document.getElementById('sys-audio-player'); a.src='/static/tonos/'+misPrefs.chat_snd; a.play().catch(e=>{}); } 
+        });
+
+        const ep = document.getElementById('emoji-picker');
+        const emojis = ['😀','😃','😄','😁','😆','😅','😂','🤣','🥲','☺️','😊','😇','🙂','🙃','😉','😌','😍','🥰','😘','😗','😙','😚','😋','😛','😝','😜','🤪','🤨','🧐','🤓','😎','🥸','🤩','🥳','😏','😒','😞','😔','😟','😕','🙁','☹️','😣','😖','😫','😩','🥺','😢','😭','😤','😠','😡','🤬','🤯','😳','🥵','🥶','😱','😨','😰','😥','😓','🤗','🤔','🤭','🤫','🤥','😶','😐','😑','😬','🙄','😯','😦','😧','😮','😲','🥱','😴','🤤','😪','😵','🤐','🥴','🤢','🤮','🤧','😷','🤒','🤕','🤑','🤠','😈','👿','👹','👺','🤡','💩','👻','💀','☠️','👽','👾','🤖','🎃','😺','😸','😹','😻','😼','😽','🙀','😿','😾'];
+
+        function toggleEmojis() {
+            if(ep.style.display === 'flex') { ep.style.display = 'none'; return; }
+            ep.innerHTML = ''; emojis.forEach(e => { let b = document.createElement('button'); b.className = 'emoji-btn'; b.innerText = e; b.onclick = () => { document.getElementById('chat-input').value += e; }; ep.appendChild(b); }); ep.style.display = 'flex';
+        }
+
+        let mediaRecorder; let audioChunks = []; let isRecording = false;
+
+        async function toggleRecording() {
+            let btn = document.getElementById('btn-record-voice');
+            if (isRecording) {
+                mediaRecorder.stop(); isRecording = false;
+                btn.style.background = 'rgba(128,128,128,0.1)'; btn.style.color = 'var(--text)'; btn.innerHTML = '<i class="fas fa-microphone"></i>'; return;
+            }
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                mediaRecorder = new MediaRecorder(stream);
+                mediaRecorder.ondataavailable = e => { if (e.data.size > 0) audioChunks.push(e.data); };
+                mediaRecorder.onstop = async () => {
+                    const audioBlob = new Blob(audioChunks, { type: 'audio/webm' }); audioChunks = [];
+                    let fd = new FormData(); fd.append('audio_data', audioBlob, 'voice.webm');
+                    try {
+                        let res = await fetch('/upload_voice_note', { method: 'POST', body: fd }); let data = await res.json();
+                        if (data.filename) { let msg = `<audio controls style="height:30px; width:200px;"><source src="/static/uploads/${data.filename}" type="audio/webm"></audio>`; if (chatActual) socket.emit('enviar_mensaje_chat', { emisor: miNombre, destino: chatActual, mensaje: msg }); }
+                    } catch (e) { showToast('Error', 'No se pudo enviar el audio.'); }
+                    stream.getTracks().forEach(t => t.stop());
+                };
+                audioChunks = []; mediaRecorder.start(); isRecording = true;
+                btn.style.background = '#e74c3c'; btn.style.color = '#fff'; btn.innerHTML = '<i class="fas fa-stop"></i>';
+            } catch (err) { alert("Verifica los permisos de micrófono."); }
+        }
+    </script>
+</body>
+</html>

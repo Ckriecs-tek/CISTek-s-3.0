@@ -1,0 +1,17 @@
+node_modules/
+bun.lock
+bun.lockb
+build/
+dist/
+dist-server/
+dev-dist/
+release/
+release-android/
+android/
+ios/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+data/

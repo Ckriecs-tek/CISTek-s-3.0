@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Módulo Contabilidad</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    <style>
+        :root { --bg-card: #1f2937; --accent: #10b981; --border: rgba(255,255,255,0.08); --sys-font: 'Segoe UI', sans-serif; }
+        body { background: transparent; color: #f3f4f6; font-family: var(--sys-font); margin: 0; padding: 15px; box-sizing: border-box; display: flex; flex-direction: column; height: 100vh; overflow: hidden;}
+        .grid-layout { display: flex; gap: 20px; flex: 1; overflow: hidden; }
+        .col { flex: 1; display: flex; flex-direction: column; gap: 15px; overflow-y: auto; height: 100%; padding-right:5px;}
+        .card { background: var(--bg-card); border-radius: 12px; border: 1px solid var(--border); padding: 20px; }
+        .btn { width: 100%; padding: 10px; border-radius: 8px; border: none; font-weight: bold; cursor: pointer; background: var(--accent); color: white; transition: 0.2s;}
+        input, select { width: 100%; padding: 10px; border-radius: 8px; background: rgba(0,0,0,0.5); border: 1px solid #444; color: white; margin-bottom: 5px; }
+        table { width: 100%; border-collapse: collapse; font-size: 12px; }
+        th, td { padding: 8px; text-align: left; border-bottom: 1px solid var(--border); }
+        th { color: var(--accent); }
+    </style>
+</head>
+<body>
+    <div class="grid-layout">
+        
+        <div class="col" style="flex:1;">
+            <div class="card" style="display:flex; flex-direction:column; height:100%; padding:0;">
+                <h3 style="margin:0; padding:15px; background:rgba(0,0,0,0.3); color:#f39c12;"><i class="fas fa-file-invoice-dollar"></i> Gastos Fijos y Operativos</h3>
+                <div style="padding:15px; border-bottom:1px solid var(--border);">
+                    <label style="font-size:11px; color:#aaa;">Categoría de Gasto:</label>
+                    <select id="gasto-cat">
+                        <option value="Nómina">Nómina Empleado</option>
+                        <option value="Renta">Pago de Renta Comercial</option>
+                        <option value="Servicios">Luz / Internet / Agua</option>
+                        <option value="Otros">Otros Gastos Operativos</option>
+                    </select>
+                    <input type="number" id="gasto-monto" placeholder="Monto ($)">
+                    <input type="text" id="gasto-concepto" placeholder="Concepto (Ej. Renta Mayo)">
+                    <button class="btn" style="background:#f39c12; margin-top:10px;" onclick="registrarGasto()">REGISTRAR GASTO FIJO</button>
+                </div>
+                <div id="lista-gastos" style="flex:1; overflow-y:auto; padding:15px;"></div>
+            </div>
+        </div>
+
+        <div class="col" style="flex:1;">
+            <div class="card" style="display:flex; flex-direction:column; height:100%; padding:0;">
+                <h3 style="margin:0; padding:15px; background:rgba(0,0,0,0.3); color:#3498db;"><i class="fas fa-users"></i> Créditos y Préstamos de Personal</h3>
+                <div style="padding:15px; border-bottom:1px solid var(--border);">
+                    <label style="font-size:11px; color:#aaa;">Seleccionar Empleado:</label>
+                    <select id="emp-select"></select>
+                    <div style="display:flex; gap:10px; margin-top:5px;">
+                        <input type="number" id="emp-monto" placeholder="Monto ($)" style="flex:1;">
+                        <select id="emp-tipo" style="flex:1;">
+                            <option value="Cargo">Préstamo (Suma Deuda)</option>
+                            <option value="Abono">Abono (Descuenta Deuda)</option>
+                        </select>
+                    </div>
+                    <input type="text" id="emp-concepto" placeholder="Concepto del movimiento">
+                    <button class="btn" style="background:#3498db; margin-top:10px;" onclick="registrarMovimientoEmp()">APLICAR MOVIMIENTO</button>
+                </div>
+                <div id="lista-cuentas-emp" style="flex:1; overflow-y:auto; padding:15px;"></div>
+            </div>
+        </div>
+
+    </div>
+
+    <script>
+        const socket = io();
+        let contabilidadGlobal = []; let cuentasEmp = []; let usuariosSys = [];
+
+        socket.on('connect', () => { socket.emit('join', { nombre_equipo: "Terminal_Contabilidad" }); });
+        
+        socket.on('init_data', (data) => {
+            if(data.usuarios) {
+                usuariosSys = data.usuarios;
+                let sel = document.getElementById('emp-select');
+                sel.innerHTML = '';
+                usuariosSys.forEach(u => sel.innerHTML += `<option value="${u}">${u}</option>`);
+            }
+            if(data.contabilidad) { contabilidadGlobal = data.contabilidad; renderGastos(); }
+            if(data.cuentas_emp) { cuentasEmp = data.cuentas_emp; renderCuentas(); }
+        });
+
+        socket.on('actualizar_contabilidad', (c) => { contabilidadGlobal = c; renderGastos(); });
+        socket.on('actualizar_cuentas_emp', (c) => { cuentasEmp = c; renderCuentas(); });
+
+        function registrarGasto() {
+            let cat = document.getElementById('gasto-cat').value;
+            let mon = parseFloat(document.getElementById('gasto-monto').value);
+            let con = document.getElementById('gasto-concepto').value;
+            if(!mon || !con) return alert("Llena todos los campos.");
+            socket.emit('registrar_gasto_contabilidad', { categoria: cat, monto: mon, concepto: con });
+            document.getElementById('gasto-monto').value = ''; document.getElementById('gasto-concepto').value = '';
+        }
+
+        function renderGastos() {
+            let list = document.getElementById('lista-gastos'); list.innerHTML = '<table><thead><tr><th>Fecha</th><th>Categoría</th><th>Concepto</th><th>Monto</th></tr></thead><tbody>';
+            contabilidadGlobal.slice().reverse().forEach(g => {
+                list.innerHTML += `<tr><td>${g.fecha_hora.split(' ')[0]}</td><td>${g.categoria}</td><td>${g.concepto}</td><td style="color:#e74c3c;">-$${g.monto.toFixed(2)}</td></tr>`;
+            });
+            list.innerHTML += '</tbody></table>';
+        }
+
+        function registrarMovimientoEmp() {
+            let emp = document.getElementById('emp-select').value;
+            let mon = parseFloat(document.getElementById('emp-monto').value);
+            let tip = document.getElementById('emp-tipo').value;
+            let con = document.getElementById('emp-concepto').value;
+            if(!mon || !con || !emp) return alert("Faltan datos.");
+            socket.emit('registrar_movimiento_cuenta_emp', { empleado: emp, monto: mon, tipo: tip, concepto: con });
+            document.getElementById('emp-monto').value = ''; document.getElementById('emp-concepto').value = '';
+        }
+
+        function renderCuentas() {
+            let list = document.getElementById('lista-cuentas-emp'); list.innerHTML = '';
+            let balances = {};
+            
+            cuentasEmp.forEach(c => {
+                if(!balances[c.empleado]) balances[c.empleado] = 0;
+                if(c.tipo === 'Cargo') balances[c.empleado] += c.monto;
+                if(c.tipo === 'Abono') balances[c.empleado] -= c.monto;
+            });
+
+            for(const [emp, saldo] of Object.entries(balances)) {
+                let col = saldo > 0 ? '#e74c3c' : '#2ecc71';
+                list.innerHTML += `<div style="background:rgba(0,0,0,0.2); padding:10px; margin-bottom:5px; border-left:4px solid ${col}; border-radius:5px;">
+                    <span style="float:right; font-weight:bold; font-size:16px; color:${col};">$${Math.max(0, saldo).toFixed(2)}</span>
+                    <i class="fas fa-user"></i> <b>${emp}</b><br><small>Deuda Pendiente</small>
+                </div>`;
+            }
+        }
+    </script>
+</body>
+</html>

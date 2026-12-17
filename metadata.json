@@ -1,0 +1,6 @@
+{
+  "name": "CISTek ERP Corporativo",
+  "description": "Sistema ERP multi-empresa para PC y Android con Punto de Venta, Restaurante, Contabilidad, Almacén de Archivos, Calendario y Chat en tiempo real.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

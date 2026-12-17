@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Muro Operativo</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    <style>
+        :root { 
+            --bg-card: #1f2937; 
+            --accent: #3b82f6; 
+            --border: rgba(255,255,255,0.08); 
+            --sys-font: 'Segoe UI', sans-serif; 
+            --text: #f3f4f6;
+            --text-muted: #aaa;
+        }
+        
+        body.theme-light {
+            --bg-card: rgba(255, 255, 255, 0.85);
+            --border: rgba(0,0,0,0.1);
+            --text: #1f2937;
+            --text-muted: #6b7280;
+        }
+
+        body { background: transparent; color: var(--text); font-family: var(--sys-font); margin: 0; padding: 15px; box-sizing: border-box; display: flex; flex-direction: column; height: 100vh; overflow: hidden; transition: color 0.3s;}
+        
+        details { flex-shrink: 0; background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; margin-bottom: 15px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); overflow: hidden; transition: background 0.3s;}
+        summary { padding: 15px; font-weight: 600; cursor: pointer; outline: none; display: flex; justify-content: space-between; align-items: center; background: rgba(0,0,0,0.05); transition: background 0.3s; }
+        summary:hover { background: rgba(0,0,0,0.1); }
+        .details-content { padding: 20px; display: flex; flex-direction: column; gap: 12px; background: transparent; }
+        
+        input, textarea, select { width: 100%; padding: 12px; border-radius: 8px; background: rgba(0,0,0,0.05); border: 1px solid var(--border); color: var(--text); box-sizing: border-box; transition: 0.2s; }
+        input:focus, textarea:focus, select:focus { border-color: var(--accent); outline: none; background: rgba(0,0,0,0.1); }
+        select option { background: var(--bg-card); color: var(--text); }
+        
+        .btn { width: 100%; padding: 12px; border-radius: 8px; border: none; font-weight: bold; cursor: pointer; background: var(--accent); color: white; transition: 0.2s;}
+        .btn:hover { filter: brightness(1.2); }
+        .grid-layout { display: flex; gap: 20px; flex: 1; overflow: hidden; }
+        
+        .col-izq { width: 340px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; padding-right:5px; flex-shrink: 0;}
+        .col-der { flex: 1; display: flex; flex-direction: column; gap: 15px; overflow: hidden; }
+        .card { background: var(--bg-card); border-radius: 12px; border: 1px solid var(--border); padding: 15px; display: flex; flex-direction: column; overflow:hidden; transition: background 0.3s;}
+        
+        .elegant-select-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 6px; background: rgba(0,0,0,0.05); padding: 10px; border-radius: 8px; max-height: 110px; overflow-y: auto;}
+        .elegant-chip { display: flex; align-items: center; justify-content: center; gap: 6px; background: rgba(128,128,128,0.1); padding: 8px; border-radius: 6px; font-size: 11px; cursor: pointer; border: 1px solid transparent; transition: 0.2s; color: var(--text);}
+        .elegant-chip input { display: none; }
+        .elegant-chip.selected { background: rgba(59, 130, 246, 0.2); border-color: var(--accent); font-weight: bold; color: var(--accent);}
+        
+        .post-it { background: linear-gradient(135deg, #fdfbfb 0%, #ebedee 100%); color: #333; padding: 15px; border-left: 6px solid #f1c40f; border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.15); width: 100%; box-sizing: border-box; margin-bottom: 12px; position:relative; }
+        .post-it strong { color: #f39c12; font-size: 14px; display:block; border-bottom: 1px solid rgba(0,0,0,0.1); padding-bottom: 5px; margin-bottom: 8px; }
+
+        .modal-pos { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); display: none; justify-content: center; align-items: center; z-index: 4000; }
+        .modal-pos-box { background: var(--bg-card); padding: 25px; border-radius: 15px; width: 400px; max-width: 95%; border: 1px solid var(--accent); max-height: 90vh; overflow-y: auto;}
+    </style>
+</head>
+<body class="theme-{{ me.get('prefs', {}).get('tema', 'dark') }}">
+    
+    <div class="grid-layout">
+        <div class="col-izq">
+            <details open>
+                <summary style="color:var(--accent);">
+                    <span><i class="fas fa-bell"></i> Generador de Alertas</span>
+                </summary>
+                <div class="details-content">
+                    {% if role.lower() in ['admin', 'creador'] %}
+                    <button class="btn" style="background: rgba(128,128,128,0.2); color: var(--text); margin-bottom:5px;" onclick="abrirBotonModal()"><i class="fas fa-plus"></i> Crear Botón Custom</button>
+                    {% endif %}
+                    <label style="font-size:11px; color:var(--text-muted);">Destinatarios Múltiples:</label>
+                    <div class="elegant-select-grid" id="alerta-rapida-dest"></div>
+                    <div id="caja-botones-dinamicos"></div>
+                </div>
+            </details>
+            
+            <details open>
+                <summary style="color:#f39c12;"><i class="fas fa-tasks"></i> Tarea Propia</summary>
+                <div class="details-content">
+                    <input type="text" id="tp-desc" placeholder="Descripción...">
+                    <select id="tp-pri"><option value="Baja">🟢 Baja</option><option value="Media">🟡 Media</option><option value="Alta">🔴 Alta</option></select>
+                    <button class="btn" style="background:#f39c12; color:#000;" onclick="crearTareaPropia()">GENERAR TAREA</button>
+                </div>
+            </details>
+
+            <details open>
+                <summary style="color:#f1c40f;"><i class="fas fa-sticky-note"></i> Crear Post-it</summary>
+                <div class="details-content">
+                    <input type="text" id="pi-asu" placeholder="Asunto">
+                    <textarea id="pi-inf" placeholder="Detalles..." rows="2"></textarea>
+                    <button class="btn" style="background:#f1c40f; color:#000;" onclick="guardarPostIt()">PEGAR NOTA</button>
+                </div>
+            </details>
+            
+            {% if role.lower() in ['admin', 'creador'] %}
+            <details open>
+                <summary style="color:#e74c3c;"><i class="fas fa-crown"></i> Asignar Tarea (Admin)</summary>
+                <div class="details-content">
+                    <label style="font-size:11px; color:var(--text-muted);">Asignar a:</label>
+                    <div class="elegant-select-grid" id="ta-dest-grid"></div>
+                    <input type="text" id="ta-desc" placeholder="Instrucción...">
+                    <select id="ta-pri" style="flex:1;"><option value="Baja">🟢 Baja</option><option value="Media">🟡 Media</option><option value="Alta">🔴 Alta</option></select>
+                    <label style="font-size:11px; color:var(--text-muted);">Adjunto (Opcional):</label>
+                    <input type="file" id="ta-file" style="padding:5px; font-size:11px;">
+                    <button class="btn" style="background:#e74c3c;" onclick="crearTareaAdmin()">ASIGNAR EMPLEADO</button>
+                </div>
+            </details>
+            {% endif %}
+        </div>
+
+        <div class="col-der">
+            <!-- EL RELOJ AHORA SE ADAPTA AL COLOR DEL TEMA AUTOMÁTICAMENTE -->
+            <div id="muro-clock" style="text-align: center; margin-top: 10px; margin-bottom: 20px;">
+                <div id="big-date" style="color: var(--text-muted); font-size: 1.2rem;">Cargando...</div>
+                <div id="big-time" style="font-size: 6rem; font-weight: bold; color: var(--text); line-height: 1; text-shadow: 0 2px 10px rgba(0,0,0,0.2);">00:00</div>
+                <div id="big-weather" style="color: var(--accent); font-size: 1rem; margin-top: 5px; font-weight:bold;"><i class="fas fa-cloud"></i> -- °C</div>
+            </div>
+            
+            <div style="display:flex; gap:15px; flex:1; overflow:hidden;">
+                <div class="card" style="flex:1.5;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 10px;">
+                        <h3 style="margin:0; color:var(--text-muted);"><i class="fas fa-stream"></i> Historial Operativo</h3>
+                        <div style="display:flex; gap:5px; background:rgba(0,0,0,0.05); padding:4px; border-radius:8px; align-items:center; border: 1px solid var(--border);">
+                            <input type="date" id="fh-date-filter" style="display:none; padding:2px 5px; height:24px; font-size:11px; margin:0;" onchange="procesarAlertas(alertasGlobales)">
+                            <button class="btn" id="fh-todas" style="width:auto; padding:4px 10px; font-size:11px; background:var(--accent);" onclick="setFiltroHistorial('todas')">Todo</button>
+                            <button class="btn" id="fh-pend" style="width:auto; padding:4px 10px; font-size:11px; background:transparent; color:var(--text-muted);" onclick="setFiltroHistorial('pendientes')">Activos</button>
+                            <button class="btn" id="fh-fin" style="width:auto; padding:4px 10px; font-size:11px; background:transparent; color:var(--text-muted);" onclick="setFiltroHistorial('finalizadas')">Finalizados</button>
+                        </div>
+                    </div>
+                    <div id="historial-general" style="flex:1; overflow-y:auto; padding-right:5px;"></div>
+                </div>
+
+                <div class="card" style="flex:1;">
+                    <h3 style="margin:0 0 10px 0; color:#f1c40f;"><i class="fas fa-thumbtack"></i> Muro de Post-its</h3>
+                    <div id="dash-muro-postits" style="flex:1; overflow-y:auto; display:flex; flex-direction:column; padding-right:5px;"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div id="modal-boton" class="modal-pos">
+        <div class="modal-pos-box">
+            <h3 id="modal-btn-title" style="color:var(--accent); margin-top:0;">Configurar Botón</h3>
+            <input type="hidden" id="mb-id">
+            <input type="text" id="mb-nom" placeholder="Nombre de la Alerta">
+            <select id="mb-pri"><option value="Baja">Prioridad Baja</option><option value="Media">Prioridad Media</option><option value="Alta">Prioridad Alta</option></select>
+            <label style="font-size:11px; color:var(--text-muted); margin-top:5px; display:block;">Sonido Personalizado:</label>
+            <div style="display:flex; gap:5px; align-items:center;">
+                <select id="mb-snd" style="margin:0; flex:1;"><option value="">Alerta por Defecto</option></select>
+                <button class="btn" style="width:auto; background:#2ecc71; padding:10px;" onclick="let p=window.parent.document.getElementById('sys-audio-player'); if(p){ p.src='/static/tonos/'+(document.getElementById('mb-snd').value||'alerta.mp3'); p.play().catch(e=>{}); }"><i class="fas fa-play"></i></button>
+            </div>
+            <input type="color" id="mb-col" value="#3b82f6" style="height:40px; padding:0; width:100%; margin-top:10px;">
+            <button class="btn" style="background:#f1c40f; color:#000; margin-top:15px;" onclick="guardarBoton()">GUARDAR BOTÓN</button>
+            <button class="btn" style="background:transparent; border:1px solid #444; color:var(--text); margin-top:5px;" onclick="document.getElementById('modal-boton').style.display='none'">CANCELAR</button>
+        </div>
+    </div>
+
+    <script>
+        const socket = io(); const miNombre = "{{ usuario }}"; const miRol = "{{ role }}";
+        
+        let filtroHistorial = 'todas';
+        let alertasGlobales = [];
+        let formatoReloj = '12';
+
+        const diasSemana = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+        const meses = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+
+        window.addEventListener('message', function(e) {
+            if(e.data.action === 'change_theme') {
+                document.body.classList.remove('theme-light', 'theme-dark');
+                document.body.classList.add('theme-' + e.data.tema);
+            }
+        });
+
+        window.actualizarReloj = function(p) { if(p.formato_hora) formatoReloj = p.formato_hora; }
+        
+        async function fetchWeather() {
+            try { let res = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=18.8942&longitude=-96.9353&current_weather=true`); let data = await res.json();
+                if(data.current_weather) {
+                    let code = data.current_weather.weathercode; let icon = "fa-sun";
+                    if(code > 0 && code <= 3) icon = "fa-cloud-sun"; if(code >= 45 && code <= 48) icon = "fa-smog"; if(code >= 51 && code <= 67) icon = "fa-cloud-rain"; if(code >= 71) icon = "fa-bolt";
+                    document.getElementById('big-weather').innerHTML = `<i class="fas ${icon}"></i> ${Math.round(data.current_weather.temperature)} °C Córdoba, Ver.`;
+                }
+            } catch(e) {}
+        }
+        fetchWeather(); setInterval(fetchWeather, 600000);
+
+        setInterval(() => { 
+            const d = new Date(); 
+            document.getElementById('big-date').innerText = `${diasSemana[d.getDay()]} ${d.getDate()} ${meses[d.getMonth()]}`;
+            let h = d.getHours(), m = d.getMinutes(); let ap = '';
+            if(formatoReloj === '12') { ap = h >= 12 ? 'PM' : 'AM'; h = h % 12; h = h ? h : 12; }
+            document.getElementById('big-time').innerHTML = `${h<10?'0'+h:h}:${m<10?'0'+m:m} <span style="font-size:2rem; font-weight:normal; opacity:0.7;">${ap}</span>`; 
+        }, 1000);
+
+        socket.on('connect', () => { socket.emit('join', { nombre_equipo: "Terminal_Inicio" }); });
+        socket.on('init_data', (data) => {
+            if(data.usuarios) {
+                ['alerta-rapida-dest', 'ta-dest-grid'].forEach(id => {
+                    let grid = document.getElementById(id); if(!grid) return;
+                    grid.innerHTML = `<label class="elegant-chip selected"><input type="checkbox" class="chk-dest-${id}" value="GENERAL" checked><i class="fas fa-bullhorn"></i> TODOS</label>`;
+                    data.usuarios.forEach(u => { if(u !== miNombre) grid.innerHTML += `<label class="elegant-chip"><input type="checkbox" class="chk-dest-${id}" value="${u}"><i class="fas fa-user"></i> ${u}</label>`; });
+                    grid.querySelectorAll('.elegant-chip').forEach(chip => { chip.onclick = function(e) { e.preventDefault(); let chk = this.querySelector('input'); chk.checked = !chk.checked; if(chk.checked) this.classList.add('selected'); else this.classList.remove('selected'); }; });
+                });
+            }
+            if(data.alertas) { alertasGlobales = data.alertas; procesarAlertas(data.alertas); }
+            if(data.botones) renderBotones(data.botones);
+            if(data.me && data.me.notas) renderNotas(data.me.notas);
+            if(data.tonos) { let sa = document.getElementById('mb-snd'); if(sa){ sa.innerHTML = '<option value="">Alerta por Defecto</option>'; data.tonos.forEach(t => { sa.innerHTML += `<option value="${t}">${t}</option>`; }); } }
+        });
+
+        socket.on('actualizar_botones', renderBotones);
+        socket.on('actualizar_alertas', (a) => { alertasGlobales = a; procesarAlertas(a); });
+        socket.on('actualizar_notas', renderNotas); 
+
+        function abrirBotonModal(id='', nom='', pri='Media', col='#3b82f6', snd='') {
+            document.getElementById('mb-id').value = id; document.getElementById('mb-nom').value = nom; 
+            document.getElementById('mb-pri').value = pri; document.getElementById('mb-col').value = col; 
+            if(document.getElementById('mb-snd')) document.getElementById('mb-snd').value = snd;
+            document.getElementById('modal-btn-title').innerHTML = id ? '<i class="fas fa-edit"></i> Editar Botón' : '<i class="fas fa-plus-circle"></i> Crear Botón'; 
+            document.getElementById('modal-boton').style.display='flex';
+        }
+
+        function guardarBoton() { 
+            let b = { nombre: document.getElementById('mb-nom').value, prioridad: document.getElementById('mb-pri').value, color: document.getElementById('mb-col').value, sonido: document.getElementById('mb-snd') ? document.getElementById('mb-snd').value : '' }; 
+            let idVal = document.getElementById('mb-id').value; if (idVal) b.id = idVal; 
+            socket.emit('guardar_boton_custom', b); document.getElementById('modal-boton').style.display='none'; 
+        }
+
+        function renderBotones(btns) { 
+            let p = document.getElementById('caja-botones-dinamicos'); p.innerHTML=''; 
+            btns.forEach(b => { 
+                let bHTML = `<div style="display:flex; gap:5px; margin-bottom:5px;">`;
+                bHTML += `<button class="btn" style="background:${b.color}; flex:1;" onclick="socket.emit('enviar_alerta', {usuario:'${miNombre}', asunto:'${b.nombre}', prioridad:'${b.prioridad}', destinatarios:getMultiDest('chk-dest-alerta-rapida-dest'), sonido:'${b.sonido||''}'})">${b.nombre}</button>`;
+                if (miRol.toLowerCase() === 'admin' || miRol.toLowerCase() === 'creador') {
+                    bHTML += `<button class="btn" style="width:auto; background:#f39c12; padding:5px 10px;" onclick="abrirBotonModal('${b.id}', '${b.nombre}', '${b.prioridad}', '${b.color}', '${b.sonido||''}')"><i class="fas fa-edit"></i></button>`;
+                    bHTML += `<button class="btn" style="width:auto; background:#e74c3c; padding:5px 10px;" onclick="if(confirm('¿Eliminar Botón?')) { socket.emit('eliminar_boton_custom', {id: '${b.id}', nombre: '${b.nombre}'}); }"><i class="fas fa-trash"></i></button>`;
+                }
+                bHTML += `</div>`; p.insertAdjacentHTML('beforeend', bHTML);
+            }); 
+        }
+
+        function getMultiDest(clase) { return Array.from(document.querySelectorAll('.'+clase+':checked')).map(c => c.value); }
+        
+        function guardarPostIt() { 
+            let a = document.getElementById('pi-asu').value; let i = document.getElementById('pi-inf').value;
+            if(a && i) { socket.emit('guardar_nota', {usuario: miNombre, asunto: a, info: i}); document.getElementById('pi-asu').value=''; document.getElementById('pi-inf').value=''; }
+        }
+        
+        function renderNotas(notas) { 
+            let m = document.getElementById('dash-muro-postits'); m.innerHTML=''; 
+            notas.forEach(n => { 
+                m.innerHTML += `<div class="post-it">
+                    <strong>${n.asunto}</strong>
+                    <div style="font-size:13px;">${n.info}</div>
+                    <div style="font-size:10px; color:#666; margin-top:10px; text-align:right;">${n.fecha}</div>
+                    <i class="fas fa-times" style="position:absolute; top:5px; right:5px; cursor:pointer; color:#e74c3c; font-size:14px;" onclick="socket.emit('eliminar_nota', {usuario: '${miNombre}', id:${n.id}})"></i>
+                </div>`; 
+            }); 
+        }
+
+        function crearTareaPropia() { let d = document.getElementById('tp-desc').value; if(d) socket.emit('enviar_alerta', {usuario: miNombre, asunto: "TAREA: "+d, prioridad: document.getElementById('tp-pri').value, destinatarios:[miNombre]}); document.getElementById('tp-desc').value=''; }
+        
+        async function crearTareaAdmin() {
+            let d = document.getElementById('ta-desc').value; let fInp = document.getElementById('ta-file'); let adj = ''; let destinos = getMultiDest('chk-dest-ta-dest-grid');
+            if(fInp && fInp.files.length > 0) { let fd = new FormData(); fd.append('file', fInp.files[0]); try { let res = await fetch('/upload_file', {method:'POST', body:fd}); if(res.ok) { let rData = await res.json(); adj = rData.filename; } } catch(e){} }
+            if(d) socket.emit('enviar_alerta', {usuario: miNombre, asunto:"ASIGNACIÓN: "+d, prioridad:document.getElementById('ta-pri').value, destinatarios:destinos, adjunto:adj});
+            document.getElementById('ta-desc').value=''; if(fInp) fInp.value=''; window.parent.showToast("Alerta", "Enviada exitosamente.");
+        }
+
+        function setFiltroHistorial(tipo) {
+            filtroHistorial = tipo;
+            document.getElementById('fh-date-filter').style.display = tipo === 'finalizadas' ? 'block' : 'none';
+            ['todas', 'pendientes', 'finalizadas'].forEach(t => {
+                let b = document.getElementById('fh-'+(t==='todas'?'todas':(t==='pendientes'?'pend':'fin')));
+                if(t === tipo) { b.style.background = 'var(--accent)'; b.style.color = 'white'; } else { b.style.background = 'transparent'; b.style.color = 'var(--text-muted)'; }
+            });
+            procesarAlertas(alertasGlobales);
+        }
+
+        function procesarAlertas(alertas) {
+            alertasGlobales = alertas;
+            let hg = document.getElementById('historial-general'); hg.innerHTML = '';
+            let dateFilter = document.getElementById('fh-date-filter').value;
+
+            alertas.slice().reverse().forEach(a => {
+                if(a.oculta_dashboard) return;
+                if(filtroHistorial === 'pendientes' && a.atendido) return;
+                if(filtroHistorial === 'finalizadas') {
+                    if(!a.atendido) return;
+                    if(dateFilter && a.fecha_fin !== dateFilter) return;
+                }
+
+                let isDest = (a.destinatarios||[]).map(d=>d.toLowerCase()).includes(miNombre.toLowerCase()) || (a.destinatarios||[]).map(d=>d.toLowerCase()).includes('general');
+                let isEmis = a.emisor === miNombre;
+                if(isDest || isEmis || miRol.toLowerCase()==='admin' || miRol.toLowerCase()==='creador') {
+                    let borderC = a.prioridad === 'Alta' ? '#e74c3c' : (a.prioridad === 'Media' ? '#f1c40f' : '#2ecc71');
+                    let bgTint = a.prioridad === 'Alta' ? 'linear-gradient(90deg, rgba(231,76,60,0.1) 0%, rgba(0,0,0,0.05) 100%)' : (a.prioridad === 'Media' ? 'linear-gradient(90deg, rgba(241,196,15,0.1) 0%, rgba(0,0,0,0.05) 100%)' : 'linear-gradient(90deg, rgba(46,204,113,0.1) 0%, rgba(0,0,0,0.05) 100%)');
+                    let cl = a.atendido ? 'opacity:0.6; filter:grayscale(100%);' : (a.aceptado_por ? (a.aceptado_por !== miNombre ? 'opacity:0.6; filter:grayscale(40%);' : '') : '');
+                    
+                    let fh_crea = a.fecha_creacion || ''; let hr_crea = a.hora || '';
+                    let fh_acep = a.fecha_aceptado ? ` | <i class="fas fa-tools"></i> ${a.fecha_aceptado} ${a.hora_aceptado}` : '';
+                    let fh_fin = a.atendido ? ` | <i class="fas fa-check-double"></i> ${a.fecha_fin} ${a.hora_fin}` : '';
+                    
+                    let est = a.atendido ? `<span style="color:#2ecc71; font-weight:bold;">✅ Finalizada por ${a.aceptado_por||'Sistema'}</span>` : (a.aceptado_por ? `<span style="color:#3498db; font-weight:bold;">🛠 En Proceso por ${a.aceptado_por}</span>` : `<span style="color:#e74c3c; font-weight:bold;">⏳ Pendiente</span>`);
+                    let trackHtml = `<div style="background:rgba(128,128,128,0.1); padding:4px 8px; border-radius:4px; font-size:10px; color:var(--text-muted); margin-top:5px; display:inline-block;"><i class="fas fa-clock"></i> Creado: ${fh_crea} ${hr_crea}${fh_acep}${fh_fin}</div>`;
+                    
+                    let btn = ''; if(isDest && !a.atendido) { if(!a.aceptado_por) btn+=`<button class="btn" style="width:auto; padding:4px 10px; font-size:11px;" onclick="socket.emit('aceptar_tarea',{usuario: '${miNombre}', alert_id:'${a.id}'})">Aceptar</button>`; else if(a.aceptado_por===miNombre) btn+=`<button class="btn" style="width:auto; padding:4px 10px; font-size:11px; background:#2ecc71;" onclick="socket.emit('finalizar_tarea',{alert_id:'${a.id}'})">Finalizar</button>`; }
+                    if(isEmis && !a.atendido) {
+                        btn += `<button class="btn" style="width:auto; padding:4px 10px; font-size:11px; background:#f39c12; margin-left:5px;" onclick="let nu = prompt('Editar asunto:', '${a.asunto}'); if(nu) socket.emit('editar_alerta', {alert_id:'${a.id}', nuevo_asunto: nu})"><i class="fas fa-edit"></i></button>`;
+                        btn += `<button class="btn" style="width:auto; padding:4px 10px; font-size:11px; background:#e74c3c; margin-left:5px;" onclick="if(confirm('¿Eliminar?')) socket.emit('eliminar_alerta', {alert_id:'${a.id}'})"><i class="fas fa-trash"></i></button>`;
+                    }
+                    
+                    let adjLink = a.adjunto ? `<br><a href="/static/uploads/${a.adjunto}" target="_blank" style="color:#3498db; font-size:11px; font-weight:bold;"><i class="fas fa-paperclip"></i> Ver adjunto</a>` : '';
+                    hg.innerHTML += `<div style="${cl} background:${bgTint}; padding:15px; border-left:6px solid ${borderC}; margin-bottom:10px; border-radius:12px; border:1px solid var(--border); box-shadow:0 4px 6px rgba(0,0,0,0.1);"><div style="display:flex; justify-content:space-between;"><strong style="color:var(--text);">${a.asunto}</strong></div><small style="color:var(--text-muted);">De: ${a.emisor} | Para: ${(a.destinatarios||[]).join(', ')}</small><br><small>${est}</small>${adjLink}<br>${trackHtml}<div style="text-align:right; margin-top:5px;">${btn}</div></div>`;
+                }
+            });
+        }
+    </script>
+</body>
+</html>

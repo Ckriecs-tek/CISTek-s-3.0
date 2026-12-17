@@ -1,0 +1,817 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Punto de Venta - Módulo</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    
+    <style>
+        :root { --bg-body: {{ sys.color_bg | default('#0b0f19') }}; --bg-card: {{ sys.color_panel | default('#1f2937') }}; --accent: {{ sys.color_accent | default('#3b82f6') }}; --border: rgba(255,255,255,0.08); --sys-font: 'Segoe UI', sans-serif;}
+        body { background: var(--bg-body); color: #f3f4f6; font-family: var(--sys-font); margin: 0; padding: 15px; height: 100vh; box-sizing: border-box; overflow: hidden; }
+        .card { background: var(--bg-card); border-radius: 12px; border: 1px solid var(--border); padding: 15px; }
+        input, select, textarea { width: 100%; padding: 10px; border-radius: 8px; background: rgba(0,0,0,0.5); border: 1px solid #444; color: white; box-sizing: border-box; margin-bottom: 5px;}
+        .btn { padding: 10px; border-radius: 8px; border: none; font-weight: bold; cursor: pointer; background: var(--accent); color: white; transition: 0.2s; width: 100%;}
+        .btn:hover { filter: brightness(1.1); }
+        .pdv-layout { display: flex; width: 100%; height: 100%; gap: 15px; }
+        .pdv-sidebar { width: 220px; background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; padding: 15px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; flex-shrink: 0; }
+        .pdv-content { flex: 1; overflow-y: auto; background: transparent; position: relative; }
+        ::-webkit-scrollbar { width: 6px; } ::-webkit-scrollbar-thumb { background: #555; border-radius: 10px; } ::-webkit-scrollbar-thumb:hover { background: var(--accent); }
+        .pdv-menu-btn { background: transparent; border: 1px solid var(--border); color: #aaa; padding: 12px; border-radius: 8px; text-align: left; cursor: pointer; font-weight: bold; transition: 0.2s; display: flex; align-items: center; gap: 10px;}
+        .pdv-menu-btn:hover { background: rgba(59, 130, 246, 0.1); color: white; }
+        .pdv-menu-btn.active { background: var(--accent); color: white; border-color: var(--accent); }
+        .pdv-section { display: none; height: 100%; flex-direction: column; } .pdv-section.active { display: flex; }
+        .pdv-table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
+        .pdv-table th, .pdv-table td { padding: 10px; border-bottom: 1px solid var(--border); text-align: left; }
+        .pdv-table th { background: rgba(255,255,255,0.05); color: var(--accent); font-weight: bold; }
+        .form-row { display:flex; gap:10px; margin-bottom:10px; align-items: center; flex-wrap: wrap; } .form-group { flex: 1; min-width: 120px; } .form-group label { font-size: 11px; color: #aaa; margin-bottom: 4px; display: block; }
+        .consulta-tabs { display: flex; gap: 5px; margin-bottom: 15px; border-bottom: 1px solid var(--border); } .consulta-tab-btn { background: rgba(255,255,255,0.05); border: none; padding: 8px 15px; border-radius: 6px 6px 0 0; color: #aaa; cursor: pointer; font-size: 12px; } .consulta-tab-btn.active { background: var(--accent); color: white; font-weight: bold; } .consulta-subview { display: none; } .consulta-subview.active { display: block; }
+        
+        .modal-pos { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); display: none; justify-content: center; align-items: center; z-index: 4000; }
+        .modal-pos-box { background: var(--bg-card); padding: 25px; border-radius: 12px; width: 550px; max-width: 95%; border: 1px solid var(--accent); max-height: 90vh; overflow-y: auto;}
+
+        .switch { position: relative; display: inline-block; width: 44px; height: 24px; margin-right:10px; }
+        .switch input { opacity: 0; width: 0; height: 0; }
+        .slider { position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0; background-color: #444; transition: .4s; border-radius: 24px; }
+        .slider:before { position: absolute; content: ""; height: 18px; width: 18px; left: 3px; bottom: 3px; background-color: white; transition: .4s; border-radius: 50%; }
+        input:checked + .slider { background-color: #2ecc71; }
+        input:checked + .slider:before { transform: translateX(20px); }
+
+        .header-bg { background: rgba(0,0,0,0.2); padding: 8px; border-radius: 6px; font-weight: bold; margin-bottom: 10px; font-size: 13px;}
+        .foto-miniatura { width: 35px; height: 35px; object-fit: cover; border-radius: 4px; border: 1px solid #444; cursor: pointer; transition: 0.2s; }
+        .foto-miniatura:hover { transform: scale(1.5); border-color: var(--accent); z-index: 10;}
+        .galeria-btn { background: rgba(0,0,0,0.5); color: white; border: none; font-size: 24px; cursor: pointer; padding: 10px; border-radius: 5px; }
+        .galeria-btn:hover { background: var(--accent); }
+        .stats-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; flex: 1; overflow-y: auto; padding-right:5px;}
+        .stats-box { background: rgba(0,0,0,0.2); padding: 15px; border-radius: 8px; border: 1px solid var(--border); display: flex; flex-direction: column; align-items: center; justify-content: center; }
+
+        @media print {
+            body * { visibility: hidden; }
+            #print-area, #print-area * { visibility: visible; }
+            #print-area { position: absolute; left: 0; top: 0; width: 100%; height: auto; background: white !important; color: black !important; }
+            .modal-pos-box { border: none !important; box-shadow: none !important; background: white !important; width:100% !important;}
+            .no-print { display: none !important; }
+            #tabla-detalles-print th { background: #eee !important; color: #000 !important; }
+            
+            body.print-ticket #print-area { width: 80mm !important; font-size: 12px !important; margin: 0; padding: 0; }
+            body.print-a4 #print-area { width: 100% !important; font-size: 14px !important; }
+        }
+    </style>
+</head>
+<body>
+    <div class="pdv-layout no-print">
+        <div class="pdv-sidebar">
+            <h3 style="color:var(--accent); margin:0 0 15px 0; font-size: 14px; text-transform: uppercase; text-align:center;"><i class="fas fa-store"></i> Menú POS</h3>
+            <button class="pdv-menu-btn active" id="btn-pdv-ventas" onclick="switchPDV('pdv-ventas', this)"><i class="fas fa-shopping-basket"></i> Ventas Rápidas</button>
+            <button class="pdv-menu-btn" onclick="switchPDV('pdv-productos', this)"><i class="fas fa-box-open"></i> Catálogo Base</button>
+            <button class="pdv-menu-btn" onclick="switchPDV('pdv-clientes', this)"><i class="fas fa-users"></i> Clientes</button>
+            <button class="pdv-menu-btn" onclick="switchPDV('pdv-proveedores', this)"><i class="fas fa-truck"></i> Proveedores</button>
+            <button class="pdv-menu-btn" id="btn-pdv-caja" onclick="switchPDV('pdv-caja', this)"><i class="fas fa-calculator"></i> Flujo y Arqueo</button>
+            <button class="pdv-menu-btn" onclick="switchPDV('pdv-consultas', this)"><i class="fas fa-search-dollar"></i> Consultas & Tickets</button>
+            <div style="border-bottom: 1px solid var(--border); margin: 10px 0;"></div>
+            <button class="pdv-menu-btn" onclick="switchPDV('pdv-cotizaciones', this)"><i class="fas fa-file-invoice-dollar"></i> Cotizaciones</button>
+            <button class="pdv-menu-btn" onclick="switchPDV('pdv-compras', this)"><i class="fas fa-cubes"></i> Compras / Entradas</button>
+            <button class="pdv-menu-btn" onclick="switchPDV('pdv-estadisticas', this)"><i class="fas fa-chart-pie"></i> Estadísticas Analíticas</button>
+        </div>
+
+        <div class="pdv-content">
+            <!-- 1. VENTAS -->
+            <div id="pdv-ventas" class="pdv-section active">
+                <h2 style="color:#2ecc71; margin-top:0;"><i class="fas fa-shopping-cart"></i> Módulo de Ventas</h2>
+                <div style="display:flex; gap:20px; height: calc(100% - 40px);">
+                    <div style="flex:2; display:flex; flex-direction:column; gap:10px;">
+                        <div class="card" style="display:flex; gap:10px; align-items:center;">
+                            <input type="text" id="venta-codigo" placeholder="Código o descripción..." style="flex:2; margin:0;" onkeypress="if(event.key==='Enter') agregarAlCarrito()">
+                            <input type="number" id="venta-cant" value="1" min="1" placeholder="Cant" style="width:80px; margin:0;" onkeypress="if(event.key==='Enter') agregarAlCarrito()">
+                            <button class="btn" style="width:auto; background:var(--accent); margin:0; padding:12px 20px;" onclick="agregarAlCarrito()"><i class="fas fa-cart-plus"></i> Añadir</button>
+                            <button class="btn" style="width:auto; background:#f39c12; margin:0; padding:12px 15px;" onclick="document.getElementById('modal-producto-rapido').style.display='flex'"><i class="fas fa-bolt"></i> Rápido</button>
+                        </div>
+                        <div class="card" style="flex:1; padding:0; overflow-y:auto; background: rgba(0,0,0,0.15);">
+                            <table class="pdv-table" id="tabla-carrito">
+                                <thead><tr><th>Foto</th><th>Producto</th><th>Cantidad</th><th>Precio U.</th><th>Subtotal</th><th>Quitar</th></tr></thead>
+                                <tbody id="lista-carrito"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                    
+                    <div style="flex:1;" class="card">
+                        <h3 style="margin-top:0; color:#f1c40f; border-bottom: 1px solid var(--border); padding-bottom:5px;">Cierre de Ticket</h3>
+                        <button class="btn" style="background:#3498db; margin-bottom:10px;" onclick="document.getElementById('modal-clientes-pos').style.display='flex'">Asociar Cliente: <br><span id="lbl-cliente-actual" style="font-size:16px;">Mostrador</span></button>
+                        <label style="font-size:11px; color:#aaa;">Método de Pago:</label>
+                        <select id="venta-metodo" style="margin-bottom:5px;" onchange="evaluarMetodoPago()">
+                            <option value="Efectivo">Efectivo</option>
+                            <option value="Tarjeta">Tarjeta de Crédito/Débito</option>
+                            <option value="Transferencia">Transferencia Bancaria</option>
+                            <option value="Cheque">Cheque</option>
+                            <option value="Otro">Otro Método</option>
+                            <option value="Crédito" style="color:#e74c3c;">Crédito Personal (Descuento)</option>
+                        </select>
+                        <input type="text" id="venta-referencia" placeholder="Ref. de Tarjeta/Cheque..." style="display:none; margin-bottom:10px;">
+                        
+                        <label style="font-size:11px; color:#aaa;">Origen / Canal:</label>
+                        <div style="display:flex; gap:5px; margin-bottom:5px;">
+                            <select id="venta-origen" style="margin:0; flex:1;"><option value="Local">Venta Local</option><option value="Linea">Venta en Línea</option></select>
+                            <button class="btn" style="width:auto; background:#f39c12; padding:0 15px;" onclick="agregarGastoExtraUI()"><i class="fas fa-plus"></i></button>
+                        </div>
+                        <div id="caja-gastos-extras" style="margin-bottom:10px;"></div>
+                        
+                        <textarea id="venta-comentario" placeholder="Comentarios / Anotaciones adicionales al ticket..." style="height:60px; font-size:11px; margin-bottom:15px;"></textarea>
+                        <div style="background:#000; padding:15px; border-radius:8px; text-align:center; margin-bottom:15px; border: 1px solid var(--border);"><span style="font-size:12px; color:#9ca3af; font-weight:bold;">TOTAL A COBRAR</span><br><b id="venta-total-ui" style="font-size:32px; color:#2ecc71;">$0.00</b></div>
+                        <button class="btn" style="background:#2ecc71; padding:15px; font-size:15px;" onclick="procesarVenta()"><i class="fas fa-print"></i> COBRAR TICKET</button>
+                    </div>
+                </div>
+            </div>
+
+            <div id="modal-producto-rapido" class="modal-pos">
+                <div class="modal-pos-box" style="width:400px; text-align:center;">
+                    <h3 style="margin-top:0; color:#f39c12;"><i class="fas fa-bolt"></i> Venta Rápida (Sin Catálogo)</h3>
+                    <input type="text" id="rap-nombre" placeholder="Concepto o Nombre del Producto">
+                    <div style="display:flex; gap:10px;">
+                        <input type="number" id="rap-precio" placeholder="Precio Venta $" style="flex:2;">
+                        <input type="number" id="rap-cant" value="1" style="flex:1;">
+                    </div>
+                    <button class="btn" style="background:#f39c12; color:#000; margin-top:15px;" onclick="agregarRápidoAlCarrito()"><i class="fas fa-plus"></i> AÑADIR AL TICKET</button>
+                    <button class="btn" style="background:#444; margin-top:5px;" onclick="document.getElementById('modal-producto-rapido').style.display='none'">CANCELAR</button>
+                </div>
+            </div>
+
+            <div id="modal-galeria-fotos" class="modal-pos">
+                <div class="modal-pos-box" style="width:600px; background:#000; text-align:center; position:relative;">
+                    <button class="btn" style="position:absolute; top:10px; right:10px; background:#e74c3c; width:auto; padding:5px 10px;" onclick="document.getElementById('modal-galeria-fotos').style.display='none'"><i class="fas fa-times"></i></button>
+                    <h3 style="color:#fff; margin-top:0;">Galería de Producto</h3>
+                    <div style="display:flex; align-items:center; justify-content:center; gap:15px;">
+                        <button class="galeria-btn" onclick="cambiarFoto(-1)"><i class="fas fa-chevron-left"></i></button>
+                        <img id="galeria-img-activa" src="" style="max-width:400px; max-height:400px; border-radius:8px; border:2px solid var(--accent);">
+                        <button class="galeria-btn" onclick="cambiarFoto(1)"><i class="fas fa-chevron-right"></i></button>
+                    </div>
+                    <div id="galeria-indicador" style="color:#aaa; margin-top:10px; font-size:12px;"></div>
+                </div>
+            </div>
+
+            <!-- MODALES DE CLIENTE -->
+            <div id="modal-clientes-pos" class="modal-pos">
+                <div class="modal-pos-box">
+                    <h3 style="margin-top:0; color:#3498db;"><i class="fas fa-users"></i> Asociar Cliente a la Venta</h3>
+                    <input type="text" id="busqueda-cliente-pos" placeholder="🔍 Buscar cliente por nombre o clave..." oninput="filtrarModalClientes()">
+                    <div id="lista-clientes-modal" style="max-height:200px; overflow-y:auto; margin-bottom:15px; border:1px solid #444; border-radius:6px;"></div>
+                    <details style="background:rgba(0,0,0,0.2); padding:10px; border-radius:6px; border:1px solid #444;">
+                        <summary style="color:#f1c40f; cursor:pointer; font-weight:bold;"><i class="fas fa-user-plus"></i> + Crear Cliente Nuevo Rápido</summary>
+                        <div class="form-row" style="margin-top:10px;"><div class="form-group"><label>Clave / RFC *</label><input type="text" id="mcl-clave"></div><div class="form-group"><label>Nombre Comercial *</label><input type="text" id="mcl-nombre"></div></div>
+                        <div class="form-row"><div class="form-group"><label>Alias</label><input type="text" id="mcl-alias"></div><div class="form-group"><label>Núm. Precio</label><select id="mcl-precio"><option value="1">Precio 1</option><option value="2">Precio 2</option><option value="3">Precio 3</option></select></div></div>
+                        <div class="form-row"><div class="form-group"><label>Límite Crédito ($)</label><input type="number" id="mcl-limite" value="0"></div><div class="form-group"><label>Días Crédito</label><input type="number" id="mcl-dias" value="0"></div></div>
+                        <button class="btn" style="background:#f1c40f; color:#000;" onclick="crearClienteDesdeModal()">GUARDAR Y ASOCIAR</button>
+                    </details>
+                    <div style="display:flex; justify-content:space-between; margin-top:15px;">
+                        <button class="btn" style="width:auto; background:#444;" onclick="seleccionarClienteParaVenta('Mostrador', 1)">Usar P. General</button>
+                        <button class="btn" style="width:auto; background:#e74c3c;" onclick="document.getElementById('modal-clientes-pos').style.display='none'">CERRAR</button>
+                    </div>
+                </div>
+            </div>
+
+            <div id="modal-historial-cliente" class="modal-pos">
+                <div class="modal-pos-box" style="width:650px;">
+                    <h2 style="margin-top:0; color:#3498db;" id="hc-nombre-ui">Historial de Cliente</h2>
+                    <div style="display:flex; gap:15px; margin-bottom:15px;">
+                        <div style="flex:1; background:rgba(0,0,0,0.3); padding:15px; border-radius:8px; text-align:center;">
+                            <span style="color:#aaa; font-size:12px;">Saldo Pendiente</span><br><b id="hc-deuda-ui" style="font-size:26px; color:#e74c3c;">$0.00</b>
+                        </div>
+                        <div style="flex:1.5; background:rgba(0,0,0,0.3); padding:15px; border-radius:8px;">
+                            <h4 style="margin:0 0 10px 0; color:#2ecc71;">+ Registrar Abono / Pago</h4>
+                            <div style="display:flex; gap:5px;"><input type="number" id="hc-abono-monto" placeholder="Monto $" style="margin:0;"><select id="hc-abono-metodo" style="margin:0;" onchange="evaluarMetodoAbono()"><option value="Efectivo">Efectivo</option><option value="Tarjeta">Tarjeta</option><option value="Transferencia">Transfer</option></select></div>
+                            <input type="text" id="hc-abono-ref" placeholder="Referencia de pago..." style="display:none; margin-top:5px;">
+                            <button class="btn" style="background:#2ecc71; margin-top:5px;" onclick="registrarAbonoModal()"><i class="fas fa-check"></i> APLICAR PAGO</button>
+                        </div>
+                    </div>
+                    <div style="background:#111; padding:10px; border-radius:8px; height:250px; overflow-y:auto;" id="hc-lista-movimientos"></div>
+                    <button class="btn" style="background:#444; margin-top:15px;" onclick="document.getElementById('modal-historial-cliente').style.display='none'">CERRAR VENTANA</button>
+                </div>
+            </div>
+
+            <div id="modal-detalle-ticket" class="modal-pos"></div>
+
+            <!-- 2. CATÁLOGO -->
+            <div id="pdv-productos" class="pdv-section">
+                <h2 style="color:#9b59b6; margin-top:0;"><i class="fas fa-box-open"></i> Gestión de Productos</h2>
+                <div style="display:flex; gap:15px; height: calc(100% - 40px);">
+                    <div class="card" style="flex:1.3; overflow-y:auto; border-top: 4px solid #9b59b6; padding-right:10px;">
+                        
+                        <div class="form-group" style="margin-bottom:10px;">
+                            <label>Claves / Códigos de Barra <button class="btn" style="width:auto; padding:2px 6px; font-size:10px; background:var(--accent);" onclick="agregarInputDinamico('prod-codigos-caja', 'Código Extra', 'prod-cod-val')"><i class="fas fa-plus"></i></button></label>
+                            <div id="prod-codigos-caja"><input type="text" id="prod-cod-principal" class="prod-cod-val" placeholder="Código Principal *" style="margin-bottom:5px; border-color:var(--accent);"></div>
+                        </div>
+
+                        <div class="form-group" style="margin-bottom:10px; background:rgba(0,0,0,0.3); padding:10px; border-radius:8px;">
+                            <label>Fotografías (Hasta 5)</label>
+                            <div style="display:flex; gap:10px; align-items:center;">
+                                <input type="file" id="prod-fotos-input" accept="image/*" multiple style="margin:0; flex:1; font-size:11px;">
+                                <button class="btn" style="width:auto; background:#9b59b6; padding:8px 15px;" onclick="subirFotosCatalogo()"><i class="fas fa-upload"></i> Subir</button>
+                            </div>
+                            <div id="prod-fotos-preview" style="display:flex; gap:5px; margin-top:10px; flex-wrap:wrap;"></div>
+                        </div>
+
+                        <div class="form-row"><div class="form-group" style="flex:2;"><label>Nombre Comercial *</label><input type="text" id="prod-nombre" style="margin:0;"></div><div class="form-group"><label>Departamento</label><input type="text" id="prod-depto" style="margin:0;"></div></div>
+                        <div class="form-row"><div class="form-group"><label>Características / Detalles</label><input type="text" id="prod-carac" style="margin:0;"></div><div class="form-group"><label>Categoría</label><input type="text" id="prod-categoria" style="margin:0;"></div></div>
+                        <div class="form-row" style="align-items:center; background:rgba(255,255,255,0.05); padding:10px; border-radius:8px;">
+                            <div class="form-group"><label>Unidad de Venta</label><select id="prod-unidad" style="margin:0;"><option value="PZA">Piezas (PZA)</option><option value="KG">Kilos (KG)</option><option value="LTS">Litros (LTS)</option><option value="MTS">Metros (MTS)</option><option value="SERV">Servicio (SRV)</option></select></div>
+                            <div class="form-group" style="text-align:center;"><label>Controlar Inventario</label><label class="switch"><input type="checkbox" id="prod-ctrl-inv" checked><span class="slider"></span></label></div>
+                            <div class="form-group"><label>Impuestos (%)</label><input type="number" id="prod-impuestos" value="16" style="margin:0;" oninput="recalcularUtilidadUI()"></div>
+                        </div>
+
+                        <div class="form-group" style="margin-top:10px; background:rgba(230, 126, 34, 0.1); padding:10px; border-radius:8px; border:1px solid #e67e22;">
+                            <div class="header-bg" style="color:#e67e22;">Costos de Compra Promedio <button class="btn" style="width:auto; padding:2px 6px; font-size:10px; background:#e67e22; float:right;" onclick="agregarFilaProvCosto()"><i class="fas fa-plus"></i></button></div>
+                            <div id="prod-prov-costo-caja">
+                                <div class="form-row fila-pc" style="margin-bottom:5px;">
+                                    <select class="pc-prov" style="flex:1; margin:0;" id="select-prov-principal"><option value="General">Proveedor General</option></select>
+                                    <input type="number" class="pc-costo-sin-imp" placeholder="Costo S/Imp $" style="flex:1; margin:0;" oninput="recalcularUtilidadUI()">
+                                    <input type="number" class="pc-costo-con-imp" placeholder="Costo C/Imp $" style="flex:1; margin:0;" disabled style="color:#2ecc71; background:rgba(0,0,0,0.8);">
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="form-group" style="margin-top:10px; background:rgba(241, 196, 15, 0.1); padding:10px; border-radius:8px; border:1px solid #f1c40f;">
+                            <div class="header-bg" style="color:#f1c40f;">Listas de Precios (Público) <button class="btn" style="width:auto; padding:2px 6px; font-size:10px; background:#f1c40f; color:#000; float:right;" onclick="agregarFilaPrecio()"><i class="fas fa-plus"></i></button></div>
+                            <div id="prod-precios-caja">
+                                <div class="form-row fila-pr" style="margin-bottom:5px;">
+                                    <span style="font-size:11px; color:#aaa; width:45px;">Precio 1:</span>
+                                    <input type="number" class="pr-util" placeholder="Utilidad %" style="flex:1; margin:0;" oninput="recalcularDesdeUtil(this)">
+                                    <input type="number" class="pr-val-sin" placeholder="Precio S/Imp $" style="flex:1; margin:0;" oninput="recalcularDesdeSinImp(this)">
+                                    <input type="number" class="pr-val-con" placeholder="Precio C/Imp $" style="flex:1; margin:0; color:#f1c40f;" oninput="recalcularDesdeConImp(this)">
+                                </div>
+                            </div>
+                        </div>
+
+                        <div style="display:flex; gap:10px; margin-top:20px;"><button class="btn" style="background:#4b5563;" onclick="limpiarFormProducto()">LIMPIAR</button><button class="btn" style="background:#9b59b6;" onclick="guardarProductoCatalogo()">GUARDAR PRODUCTO</button></div>
+                    </div>
+                    <div class="card" style="flex:1.7; display:flex; flex-direction:column; padding:0; overflow:hidden;">
+                        <div style="padding:15px; background:rgba(0,0,0,0.2); border-bottom:1px solid var(--border); display:flex; gap:10px; align-items:center;"><i class="fas fa-search" style="color:#aaa;"></i><input type="text" id="buscador-cat-prod" placeholder="Buscar por código o nombre..." style="margin:0; flex:1; border:none; background:transparent;" oninput="renderCatProductos()"></div>
+                        <div style="flex:1; overflow-y:auto; padding:15px;"><table class="pdv-table" style="margin:0;"><thead><tr><th>Clave Principal</th><th>Descripción</th><th>Stock</th><th>Precio (C/Imp)</th><th>Acciones</th></tr></thead><tbody id="lista-cat-productos"></tbody></table></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 3. CLIENTES -->
+            <div id="pdv-clientes" class="pdv-section">
+                <h2 style="color:#3498db; margin-top:0;"><i class="fas fa-users"></i> Base de Clientes (Da clic para historial)</h2>
+                <div style="display:flex; gap:15px; height: calc(100% - 40px);">
+                    <div class="card" style="flex:1; overflow-y:auto; padding-right:10px;">
+                        <div class="form-row"><div class="form-group"><label>Clave (RFC) *</label><input type="text" id="cli-clave" style="margin:0;"></div><div class="form-group"><label>Nombre / Empresa *</label><input type="text" id="cli-nombre" style="margin:0;"></div></div>
+                        <div class="form-row"><div class="form-group"><label>Alias</label><input type="text" id="cli-alias" style="margin:0;"></div><div class="form-group"><label>Núm. Precio Asignado</label><select id="cli-precio" style="margin:0;"><option value="1">Lista de Precio 1</option><option value="2">Lista de Precio 2</option><option value="3">Lista de Precio 3</option><option value="4">Lista de Precio 4</option></select></div></div>
+                        
+                        <div class="form-group" style="margin-bottom:10px;"><label>Teléfonos <button class="btn" style="width:auto; padding:2px 6px; font-size:10px; background:#3498db;" onclick="agregarInputDinamico('cli-tels-caja', 'Teléfono', 'cli-tel-val')"><i class="fas fa-plus"></i></button></label><div id="cli-tels-caja"><input type="text" class="cli-tel-val" placeholder="Teléfono Principal"></div></div>
+                        <div class="form-group" style="margin-bottom:10px;"><label>Correos <button class="btn" style="width:auto; padding:2px 6px; font-size:10px; background:#3498db;" onclick="agregarInputDinamico('cli-cors-caja', 'Correo', 'cli-cor-val', 'email')"><i class="fas fa-plus"></i></button></label><div id="cli-cors-caja"><input type="email" class="cli-cor-val" placeholder="Correo Principal"></div></div>
+                        
+                        <div class="form-group" style="margin-bottom:10px;"><label>Domicilio</label><div style="display:flex; gap:5px;"><select id="cli-dom-tipo" style="width:100px;"><option value="Casa">Casa</option><option value="Trabajo">Trabajo</option></select><input type="text" id="cli-dom-val" placeholder="Dirección completa" style="flex:1;"></div></div>
+                        <div class="form-row"><div class="form-group"><label>Límite Crédito ($)</label><input type="number" id="cli-limite" value="0" style="margin:0;"></div><div class="form-group"><label>Días de Crédito</label><input type="number" id="cli-dias" value="0" style="margin:0;"></div></div>
+                        
+                        <div style="display:flex; gap:10px; margin-top:15px;">
+                            <button class="btn" style="background:#4b5563; flex:1;" onclick="limpiarFormCliente()">LIMPIAR</button>
+                            <button class="btn" style="background:#3498db; flex:2;" onclick="guardarClienteForm()">GUARDAR CLIENTE</button>
+                        </div>
+                    </div>
+                    <div class="card" style="flex:1.5; overflow-y:auto;" id="lista-clientes-ui"></div>
+                </div>
+            </div>
+
+            <!-- 4. PROVEEDORES -->
+            <div id="pdv-proveedores" class="pdv-section">
+                <h2 style="color:#e67e22; margin-top:0;"><i class="fas fa-handshake"></i> Base de Proveedores</h2>
+                <div style="display:flex; gap:15px; height: calc(100% - 40px);">
+                    <div class="card" style="flex:1; overflow-y:auto; padding-right:10px;">
+                        
+                        <div class="form-group" style="margin-bottom:10px; background:rgba(0,0,0,0.3); padding:10px; border-radius:8px;">
+                            <label>Logo del Proveedor</label>
+                            <input type="file" id="prv-logo-input" accept="image/*" style="font-size:11px;">
+                            <input type="hidden" id="prv-logo-guardado">
+                        </div>
+
+                        <div class="form-row"><div class="form-group"><label>Razón Social *</label><input type="text" id="prv-nombre" style="margin:0;"></div><div class="form-group"><label>Alias</label><input type="text" id="prv-alias" style="margin:0;"></div></div>
+                        
+                        <div class="form-group" style="margin-bottom:10px;"><label>Teléfonos <button class="btn" style="width:auto; padding:2px 6px; font-size:10px; background:#e67e22;" onclick="agregarInputDinamico('prv-tels-caja', 'Teléfono', 'prv-tel-val')"><i class="fas fa-plus"></i></button></label><div id="prv-tels-caja"><input type="text" class="prv-tel-val" placeholder="Teléfono Principal"></div></div>
+                        <div class="form-group" style="margin-bottom:10px;"><label>Correos <button class="btn" style="width:auto; padding:2px 6px; font-size:10px; background:#e67e22;" onclick="agregarInputDinamico('prv-cors-caja', 'Correo', 'prv-cor-val', 'email')"><i class="fas fa-plus"></i></button></label><div id="prv-cors-caja"><input type="email" class="prv-cor-val" placeholder="Correo Principal"></div></div>
+                        
+                        <div class="form-row"><div class="form-group"><label>Domicilio</label><input type="text" id="prv-domicilio" style="margin:0;"></div></div>
+                        <div class="form-row"><div class="form-group"><label>Comentarios adicionales</label><input type="text" id="prv-comentario" style="margin:0;"></div></div>
+                        
+                        <div style="display:flex; gap:10px; margin-top:15px;">
+                            <button class="btn" style="background:#4b5563; flex:1;" onclick="limpiarFormProveedor()">LIMPIAR</button>
+                            <button class="btn" style="background:#e67e22; flex:2;" onclick="guardarProveedorForm()">GUARDAR PROVEEDOR</button>
+                        </div>
+                    </div>
+                    <div class="card" style="flex:1.5; overflow-y:auto;" id="lista-proveedores-ui"></div>
+                </div>
+            </div>
+
+            <!-- 5. CAJA POR DÍAS -->
+            <div id="pdv-caja" class="pdv-section">
+                <h2 style="color:#f1c40f; margin-top:0;"><i class="fas fa-calculator"></i> Flujo de Caja (Efectivo)</h2>
+                
+                <div class="card" style="border-left: 4px solid #3498db; margin-bottom:15px; display:flex; gap:10px; align-items:center; background:rgba(52, 152, 219, 0.1);">
+                    <div style="flex:1;"><h3 style="margin:0; color:#3498db;">Apertura de Turno</h3><small style="color:#aaa;">Registra el fondo de caja con el que inicias el día.</small></div>
+                    <input type="number" id="caja-fondo-monto" placeholder="Monto Inicial ($)" style="margin:0; width:150px;">
+                    <button class="btn" style="background:#3498db; width:auto;" onclick="registrarFondoCaja()">ABRIR CAJA</button>
+                </div>
+
+                <div style="display:flex; gap:15px; margin-bottom: 15px;">
+                    <div class="card" style="flex:1; border-left: 4px solid #2ecc71;">
+                        <h3 style="margin-top: 0; font-size: 14px;"><i class="fas fa-arrow-down"></i> Ingreso Especial</h3>
+                        <input type="number" id="caja-in-monto" placeholder="Monto"><input type="text" id="caja-in-concepto" placeholder="Concepto"><button class="btn" style="background:#2ecc71;" onclick="movimientoCaja('Entrada')">INGRESAR</button>
+                    </div>
+                    <div class="card" style="flex:1; border-left: 4px solid #e74c3c;">
+                        <h3 style="margin-top: 0; font-size: 14px;"><i class="fas fa-arrow-up"></i> Retiro / Gasto</h3>
+                        <input type="number" id="caja-out-monto" placeholder="Monto"><input type="text" id="caja-out-concepto" placeholder="Destino"><button class="btn" style="background:#e74c3c;" onclick="movimientoCaja('Salida')">RETIRAR</button>
+                    </div>
+                </div>
+
+                <div class="card" style="margin-bottom:15px; background:#111;">
+                    <div style="display:flex; gap:10px; align-items:center;">
+                        <label style="color:#f1c40f;"><i class="fas fa-filter"></i> Filtros de Caja:</label>
+                        <input type="date" id="caja-filtro-fecha" onchange="calcularTotalCaja()" style="width:150px; margin:0;">
+                        <select id="caja-filtro-tipo" onchange="calcularTotalCaja()" style="margin:0; width:150px;">
+                            <option value="Todos">Todos los Movs</option>
+                            <option value="Entrada">Solo Entradas</option>
+                            <option value="Salida">Solo Salidas</option>
+                            <option value="Venta">Solo Tickets Venta</option>
+                        </select>
+                        <select id="caja-filtro-metodo" onchange="calcularTotalCaja()" style="margin:0; width:150px;">
+                            <option value="Todos">Cualquier Método</option>
+                            <option value="Efectivo">Efectivo</option>
+                            <option value="Tarjeta">Tarjeta</option>
+                            <option value="Transferencia">Transferencia</option>
+                            <option value="Cheque">Cheque</option>
+                            <option value="Otro">Otro</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="card" style="text-align:center;">
+                    <h3 style="margin-bottom: 5px;">Efectivo Estimado en Caja Físico (Día Mostrado)</h3>
+                    <b id="caja-total-actual" style="font-size:38px; color:#2ecc71; font-family:monospace;">$0.00</b><br>
+                    <button class="btn" style="width:280px; margin-top:15px; background:#f39c12; color:#000;" onclick="realizarCorte()">VER CORTE Y DESGLOSE</button>
+                </div>
+                <div id="lista-movimientos-caja" style="max-height:200px; overflow-y:auto; margin-top:15px;"></div>
+            </div>
+
+            <!-- 6. ANALÍTICA ONLINE, DEVOLUCIONES Y COTIZACIONES (FILTROS) -->
+            <div id="pdv-consultas" class="pdv-section">
+                <h2 style="color:#3498db; margin-top:0;"><i class="fas fa-search-dollar"></i> Consultas y Tickets</h2>
+                
+                <div style="display:flex; gap:10px; margin-bottom:15px; align-items:center; background:rgba(0,0,0,0.3); padding:10px; border-radius:8px;">
+                    <select id="filtro-rango-fecha" onchange="evaluarRangoFechaConsulta()" style="width:150px; margin:0;">
+                        <option value="dia">Ver por Día Exacto</option>
+                        <option value="mes">Ver por Mes</option>
+                        <option value="anio">Ver por Año</option>
+                        <option value="todas">Ver Todas</option>
+                    </select>
+                    
+                    <input type="date" id="filtro-fecha-dia" onchange="renderConsultas(); renderCotizacionesGuardadas(); renderHistorialCompras();" style="width:auto; margin:0;">
+                    <input type="month" id="filtro-fecha-mes" onchange="renderConsultas(); renderCotizacionesGuardadas(); renderHistorialCompras();" style="width:auto; margin:0; display:none;">
+                    <input type="number" id="filtro-fecha-anio" placeholder="Ej. 2026" onchange="renderConsultas(); renderCotizacionesGuardadas(); renderHistorialCompras();" style="width:100px; margin:0; display:none;">
+
+                    <input type="text" id="filtro-texto" placeholder="Buscar folio, cliente, prov..." oninput="renderConsultas(); renderCotizacionesGuardadas(); renderHistorialCompras();" style="flex:1; margin:0;">
+                </div>
+
+                <div class="consulta-tabs">
+                    <button class="consulta-tab-btn active" id="btn-tab-ventas" onclick="switchConsultaTab('view-ventas')">Historial Tickets</button>
+                    <button class="consulta-tab-btn" id="btn-tab-cotiz" onclick="switchConsultaTab('view-cotiz-guardadas')">Historial Cotizaciones</button>
+                    <button class="consulta-tab-btn" id="btn-tab-compras" onclick="switchConsultaTab('view-compras-hist')">Historial Compras</button>
+                </div>
+                
+                <div id="view-ventas" class="consulta-subview active">
+                    <div class="card" id="consulta-ventas-ui" style="max-height:450px; overflow-y:auto;"></div>
+                </div>
+                
+                <div id="view-cotiz-guardadas" class="consulta-subview">
+                    <div class="card" id="consulta-cotizaciones-ui" style="max-height:450px; overflow-y:auto;"></div>
+                </div>
+
+                <div id="view-compras-hist" class="consulta-subview">
+                    <div class="card" id="consulta-compras-ui" style="max-height:450px; overflow-y:auto;"></div>
+                </div>
+            </div>
+
+            <!-- 7. ESTADÍSTICAS AVANZADAS -->
+            <div id="pdv-estadisticas" class="pdv-section">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px;">
+                    <h2 style="color:#10b981; margin:0;"><i class="fas fa-chart-line"></i> Dashboard Analítico Financiero</h2>
+                    <select id="stats-modo" onchange="renderGraficasGlobales()" style="width:250px; margin:0; font-size:13px; background:var(--accent); font-weight:bold;">
+                        <option value="ventas_locales">🛒 Ventas Locales (Mostrador)</option>
+                        <option value="ventas_linea">🌐 Ventas en Línea (Digitales)</option>
+                        <option value="compras">📦 Entradas y Compras</option>
+                    </select>
+                </div>
+
+                <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:15px; margin-bottom:15px;">
+                    <div class="card" style="border-top:4px solid #3498db; display:flex; justify-content:space-between; align-items:center;">
+                        <div><span style="font-size:11px; color:#aaa; text-transform:uppercase;" id="lbl-stat-hoy">HOY</span><br><b style="font-size:24px;" id="stat-hoy-val">$0.00</b><br><small style="color:#2ecc71;">Meta: $1,000.00</small></div>
+                        <i class="fas fa-calendar-day" style="font-size:30px; color:rgba(255,255,255,0.1);"></i>
+                    </div>
+                    <div class="card" style="border-top:4px solid #f1c40f; display:flex; justify-content:space-between; align-items:center;">
+                        <div><span style="font-size:11px; color:#aaa; text-transform:uppercase;" id="lbl-stat-mes">ESTE MES</span><br><b style="font-size:24px;" id="stat-mes-val">$0.00</b><br><small style="color:#2ecc71;">Meta: $50,000.00</small></div>
+                        <i class="fas fa-calendar-alt" style="font-size:30px; color:rgba(255,255,255,0.1);"></i>
+                    </div>
+                    <div class="card" style="border-top:4px solid #9b59b6; display:flex; justify-content:space-between; align-items:center;">
+                        <div><span style="font-size:11px; color:#aaa; text-transform:uppercase;" id="lbl-stat-ano">ESTE AÑO</span><br><b style="font-size:24px;" id="stat-ano-val">$0.00</b><br><small style="color:#2ecc71;">Meta: $500,000.00</small></div>
+                        <i class="fas fa-calendar" style="font-size:30px; color:rgba(255,255,255,0.1);"></i>
+                    </div>
+                </div>
+
+                <div style="display:flex; gap:15px; margin-bottom:15px; height: 320px;">
+                    <div class="card" style="flex:2; display:flex; flex-direction:column;">
+                        <h4 style="margin:0 0 10px 0; color:#aaa;" id="lbl-chart-line">Rendimiento Acumulativo (Últimos 3 días activos)</h4>
+                        <div style="flex:1; position:relative;"><canvas id="statsLineChart"></canvas></div>
+                    </div>
+                    <div class="card" style="flex:1; display:flex; flex-direction:column;">
+                        <h4 style="margin:0 0 10px 0; color:#aaa;">Formas de Pago</h4>
+                        <div style="flex:1; position:relative;"><canvas id="statsPieChart"></canvas></div>
+                    </div>
+                </div>
+
+                <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:10px;">
+                    <div class="card" style="text-align:center; padding:10px;"><i class="fas fa-shopping-basket" style="color:#3498db; font-size:20px; margin-bottom:5px;"></i><br><small style="color:#aaa;" id="lbl-kpi-1"># Operaciones</small><br><b style="font-size:16px;" id="kpi-1-val">0 ($0.00)</b></div>
+                    <div class="card" style="text-align:center; padding:10px;"><i class="fas fa-ban" style="color:#e74c3c; font-size:20px; margin-bottom:5px;"></i><br><small style="color:#aaa;" id="lbl-kpi-2"># Canceladas</small><br><b style="font-size:16px; color:#e74c3c;" id="kpi-2-val">0 ($0.00)</b></div>
+                    <div class="card" style="text-align:center; padding:10px;"><i class="fas fa-hand-holding-usd" style="color:#2ecc71; font-size:20px; margin-bottom:5px;"></i><br><small style="color:#aaa;" id="lbl-kpi-3">Utilidad Neta</small><br><b style="font-size:16px; color:#2ecc71;" id="kpi-3-val">$0.00</b></div>
+                    <div class="card" style="text-align:center; padding:10px;"><i class="fas fa-ticket-alt" style="color:#f1c40f; font-size:20px; margin-bottom:5px;"></i><br><small style="color:#aaa;" id="lbl-kpi-4">Ticket Promedio</small><br><b style="font-size:16px;" id="kpi-4-val">$0.00</b></div>
+                </div>
+            </div>
+
+            <!-- 8. COTIZADOR -->
+            <div id="pdv-cotizaciones" class="pdv-section">
+                <div id="print-area">
+                    <h2 style="color:#f39c12; margin-top:0;" class="no-print"><i class="fas fa-file-invoice-dollar"></i> Cotizador</h2>
+                    <div class="card no-print" style="margin-bottom:15px; display:flex; gap:10px; align-items:center;">
+                        <input type="text" id="cot-codigo" placeholder="Buscar producto..." style="flex:2; margin:0;">
+                        <input type="number" id="cot-cant" value="1" style="width:80px; margin:0;">
+                        <button class="btn" style="width:auto; background:#f39c12; margin:0;" onclick="agregarAlCarritoCot()"><i class="fas fa-plus"></i></button>
+                        <button class="btn" style="width:auto; background:#9b59b6; margin:0;" onclick="document.getElementById('modal-producto-rapido-cot').style.display='flex'"><i class="fas fa-bolt"></i> Rápido</button>
+                    </div>
+                    <div class="card" style="padding:0; margin-bottom:15px; background:transparent;"><table class="pdv-table"><thead><tr><th>Descripción</th><th>Cant.</th><th>P. Unitario</th><th>Subtotal</th><th class="no-print">Remover</th></tr></thead><tbody id="lista-carrito-cot"></tbody></table></div>
+                    <div style="text-align:right; margin-bottom:20px; font-size:22px; font-weight:bold;">Total Cotizado: <span id="cot-total-ui" style="color:#f39c12;">$0.00</span></div>
+                    
+                    <div class="no-print" style="display:flex; justify-content:flex-end; gap:10px;">
+                        <input type="date" id="cot-vigencia" title="Fecha de Vigencia" style="width:150px; margin:0;">
+                        <select id="cot-cliente-guardar" style="width:200px; margin:0;"></select>
+                        <button class="btn" style="background:#3498db; width:auto;" onclick="guardarCotizacionBD()"><i class="fas fa-save"></i> GUARDAR</button>
+                        <button class="btn" style="background:#e74c3c; width:auto;" onclick="window.print()"><i class="fas fa-file-pdf"></i> IMPRIMIR</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- MODAL COTIZACIÓN RÁPIDA (CON IMPUESTOS +) -->
+            <div id="modal-producto-rapido-cot" class="modal-pos">
+                <div class="modal-pos-box" style="width:450px;">
+                    <h3 style="margin-top:0; color:#9b59b6; text-align:center;"><i class="fas fa-bolt"></i> Cotización Rápida (Soporte Impuestos)</h3>
+                    <input type="text" id="rap-cot-nombre" placeholder="Concepto o Nombre">
+                    <div style="display:flex; gap:10px; margin-bottom:10px;">
+                        <input type="number" id="rap-cot-costo" placeholder="Costo Base S/Imp $" style="flex:2;" oninput="calcularTotalRapCot()">
+                        <input type="number" id="rap-cot-cant" value="1" style="flex:1;" placeholder="Cant" oninput="calcularTotalRapCot()">
+                    </div>
+                    
+                    <div style="background:rgba(0,0,0,0.3); padding:10px; border-radius:6px; margin-bottom:10px;">
+                        <label style="font-size:11px; color:#aaa;">Impuestos Adicionales <button class="btn" style="width:auto; padding:2px 6px; font-size:10px; background:#9b59b6;" onclick="agregarFilaImpuestoCot()"><i class="fas fa-plus"></i></button></label>
+                        <div id="rap-cot-impuestos-caja">
+                            <div class="form-row fila-imp-cot" style="margin-bottom:5px;">
+                                <select class="imp-tipo" style="flex:1; margin:0;"><option value="IVA">IVA</option><option value="IEPS">IEPS</option><option value="Otro">Otro</option></select>
+                                <input type="number" class="imp-val" placeholder="%" value="16" style="flex:1; margin:0;" oninput="calcularTotalRapCot()">
+                            </div>
+                        </div>
+                    </div>
+
+                    <div style="display:flex; gap:10px; align-items:center; background:#111; padding:10px; border-radius:6px;">
+                        <span style="flex:1; color:#aaa; font-size:12px; text-align:right;">Precio Final C/Imp:</span>
+                        <input type="number" id="rap-cot-precio" placeholder="$0.00" style="flex:1.5; margin:0; color:#2ecc71; font-weight:bold;" disabled>
+                    </div>
+
+                    <button class="btn" style="background:#9b59b6; margin-top:15px;" onclick="agregarRápidoCot()">AÑADIR A COTIZACIÓN</button>
+                    <button class="btn" style="background:#444; margin-top:5px;" onclick="document.getElementById('modal-producto-rapido-cot').style.display='none'">CANCELAR</button>
+                </div>
+            </div>
+
+            <!-- 9. COMPRAS CON IMPUESTOS MANUALES -->
+            <div id="pdv-compras" class="pdv-section">
+                <h2 style="color:#e67e22; margin-top:0;"><i class="fas fa-cubes"></i> Entradas de Mercancía / Compras</h2>
+                <div style="display:flex; gap:15px;">
+                    <div style="flex:1;" class="card">
+                        <label>Proveedor:</label><select id="compra-proveedor" style="margin-bottom:10px;"></select>
+                        <div style="display:flex; gap:5px; margin-bottom:10px;">
+                            <input type="text" id="compra-folio" placeholder="Folio de Factura/Nota" style="flex:1; margin:0;">
+                        </div>
+                        <div style="display:flex; gap:5px; margin-bottom:10px;">
+                            <div style="flex:1;"><label style="font-size:10px;">F. Factura</label><input type="date" id="compra-fecha-fact" style="margin:0;"></div>
+                            <div style="flex:1;"><label style="font-size:10px;">F. Entrega</label><input type="date" id="compra-fecha-ent" style="margin:0;"></div>
+                        </div>
+
+                        <label>Estado de la Compra:</label>
+                        <select id="compra-estado" onchange="evaluarEstadoCompra()" style="margin-bottom:10px;">
+                            <option value="Pendiente">Pendiente de Pago (A Crédito)</option><option value="Pagada">Pagada Totalmente</option>
+                        </select>
+                        <label>Fecha Límite / Fecha de Pago:</label>
+                        <input type="date" id="compra-fecha-pago" style="margin-bottom:10px;">
+                        <div id="caja-metodo-compra" style="display:none;">
+                            <label>Método de Pago:</label>
+                            <select id="compra-metodo"><option value="Efectivo">Efectivo</option><option value="Transferencia">Transferencia</option><option value="Cheque">Cheque</option><option value="Tarjeta">Tarjeta de Débito/Crédito</option><option value="Otro">Otro Método</option></select>
+                        </div>
+                    </div>
+                    <div style="flex:2;" class="card">
+                        <div style="margin-bottom:10px; position:relative;">
+                            <input type="text" id="compra-buscador" placeholder="🔍 Buscar producto existente en catálogo..." oninput="buscarProdCompra()" style="border-color:#e67e22;">
+                            <div id="compra-res-busqueda" style="position:absolute; width:100%; background:#111; max-height:150px; overflow-y:auto; z-index:100; border-radius:4px; box-shadow:0 5px 15px rgba(0,0,0,0.5);"></div>
+                        </div>
+                        <div style="display:flex; gap:5px; margin-bottom:10px;">
+                            <input type="text" id="compra-prod-cod" placeholder="Código Único" style="flex:1;">
+                            <input type="text" id="compra-prod-desc" placeholder="Descripción" style="flex:2;">
+                        </div>
+                        <div style="display:flex; gap:5px;">
+                            <input type="number" id="compra-prod-cant" placeholder="Cantidad" style="flex:1;">
+                            <input type="number" id="compra-prod-pcompra" placeholder="Costo U." style="flex:1;">
+                            <button class="btn" style="width:auto; background:#e67e22;" onclick="agregarACompra()"><i class="fas fa-plus"></i></button>
+                        </div>
+                    </div>
+                </div>
+                <div class="card" style="margin-top:15px; padding:0; overflow-y:auto; max-height:200px;"><table class="pdv-table"><thead><tr><th>Código</th><th>Descripción</th><th>Unidades</th><th>Costo U.</th><th>Subtotal</th><th>Eliminar</th></tr></thead><tbody id="lista-compra-act"></tbody></table></div>
+                
+                <div style="display:flex; justify-content:flex-end; align-items:center; margin-top:15px; gap:15px;">
+                    <div style="text-align:right;">
+                        <span style="font-size:12px; color:#aaa;">Subtotal: <b id="compra-subtotal-ui">$0.00</b></span><br>
+                        <div style="display:flex; align-items:center; gap:5px; justify-content:flex-end; margin-top:5px;">
+                            <span style="font-size:12px; color:#aaa;">Impuestos (+): $</span>
+                            <input type="number" id="compra-impuestos-manual" value="0" style="width:80px; padding:2px; margin:0; font-size:12px;" oninput="actualizarTotalCompraUI()">
+                        </div>
+                        <span style="font-size:18px; font-weight:bold; color:#e67e22; margin-top:5px; display:block;">Total: <span id="compra-total-ui">$0.00</span></span>
+                    </div>
+                    <button class="btn" style="background:#2ecc71; width:auto; padding:12px 25px; height:fit-content;" onclick="procesarCompra()"><i class="fas fa-save"></i> GUARDAR COMPRA</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL CORTE DETALLADO -->
+    <div id="modal-corte-print" class="modal-pos">
+        <div class="modal-pos-box" id="area-impresion-corte">
+            <h2 style="text-align:center; color:#f1c40f; margin-top:0;">CORTE DE CAJA</h2>
+            <div style="text-align:center; font-size:12px; color:#aaa; margin-bottom:15px;">Fecha: <span id="corte-fecha"></span> | Usuario: {{ usuario }}</div>
+            <table class="pdv-table" style="color:#000; background:#fff; border-radius:8px;">
+                <tbody id="corte-desglose-ui"></tbody>
+            </table>
+            <div class="no-print" style="display:flex; justify-content:space-between; margin-top:15px;">
+                <button class="btn" style="background:#444; width:auto;" onclick="document.getElementById('modal-corte-print').style.display='none'">CANCELAR</button>
+                <div style="display:flex; gap:10px;">
+                    <button class="btn" style="background:#3498db; width:auto;" onclick="imprimirCorte('print-ticket')"><i class="fas fa-receipt"></i> TICKET (80mm)</button>
+                    <button class="btn" style="background:#9b59b6; width:auto;" onclick="imprimirCorte('print-a4')"><i class="fas fa-file-alt"></i> HOJA (A4)</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const socket = io(); const emitOrQueue = window.parent.emitOrQueue || function(e, d) { socket.emit(e, d); }; const showToast = window.parent.showToast || alert;
+        let pdvInventario = []; let ventasGlobales = []; let carritoVenta = []; let pdvProveedores = []; let pdvClientes = []; let pdvCaja = []; let pdvCompras = []; let carritoCotizacion = []; let carritoCompra = []; 
+        let clienteActual = 'Mostrador'; let numPrecioClienteActual = 1; let cuentasClientesGlobal = []; let cotizacionesGlobales = [];
+        let statsLineChartObj = null; let statsPieChartObj = null;
+
+        function switchPDV(sectionId, btn) {
+            document.querySelectorAll('.pdv-section').forEach(s => s.classList.remove('active')); document.querySelectorAll('.pdv-menu-btn').forEach(b => b.classList.remove('active'));
+            document.getElementById(sectionId).classList.add('active'); if(btn) btn.classList.add('active');
+            if(sectionId === 'pdv-consultas') { document.getElementById('filtro-rango-fecha').value = 'dia'; evaluarRangoFechaConsulta(); document.getElementById('filtro-fecha-dia').value = new Date().toISOString().split('T')[0]; renderConsultas(); renderCotizacionesGuardadas(); renderHistorialCompras(); } 
+            if(sectionId === 'pdv-productos') renderCatProductos(); 
+            if(sectionId === 'pdv-caja') { document.getElementById('caja-filtro-fecha').value = new Date().toISOString().split('T')[0]; calcularTotalCaja(); } 
+            if(sectionId === 'pdv-estadisticas') renderGraficasGlobales();
+        }
+
+        socket.on('connect', () => { socket.emit('join', { nombre_equipo: "Terminal_PDV" }); });
+        socket.on('init_data', (data) => {
+            if(data.inventario) { pdvInventario = data.inventario; renderCatProductos(); } 
+            if(data.ventas) { ventasGlobales = data.ventas; }
+            if(data.clientes) { pdvClientes = data.clientes; renderListaClientes(); filtrarModalClientes(); } 
+            if(data.proveedores) { pdvProveedores = data.proveedores; actualizarSelectsProveedores(); renderListaProveedores(); }
+            if(data.caja) { pdvCaja = data.caja; if(document.getElementById('pdv-caja').classList.contains('active')) calcularTotalCaja(); } 
+            if(data.compras) { pdvCompras = data.compras; }
+            if(data.cuentas_clientes) { cuentasClientesGlobal = data.cuentas_clientes; }
+            if(data.cotizaciones) { cotizacionesGlobales = data.cotizaciones; }
+            if(data.sys && data.sys.color_bg) aplicarMisPrefs(data.sys);
+            document.getElementById('caja-filtro-fecha').value = new Date().toISOString().split('T')[0];
+        });
+
+        socket.on('error_catalogo', (e) => { alert(e.msg); });
+        socket.on('prefs_actualizadas', (p) => { aplicarMisPrefs(p); });
+        function aplicarMisPrefs(p) { if(p.font) { document.documentElement.style.setProperty('--sys-font', p.font); } }
+
+        let fotosProductoCatalogo = [];
+        async function subirFotosCatalogo() { let fInp = document.getElementById('prod-fotos-input'); if(fInp.files.length + fotosProductoCatalogo.length > 5) return alert("El producto no puede tener más de 5 fotos en total."); document.getElementById('prod-fotos-preview').innerHTML = '<span style="color:#aaa;">Subiendo...</span>'; for(let file of fInp.files) { let fd = new FormData(); fd.append('file', file); try { let res = await fetch('/upload_file', {method:'POST', body:fd}); let rData = await res.json(); if(rData.filename) fotosProductoCatalogo.push(rData.filename); } catch(e){} } fInp.value = ''; renderPreviewFotos(); }
+        function renderPreviewFotos() { let c = document.getElementById('prod-fotos-preview'); c.innerHTML = ''; fotosProductoCatalogo.forEach((f, i) => { c.innerHTML += `<div style="position:relative; display:inline-block;"><img src="/static/uploads/${f}" style="width:40px; height:40px; object-fit:cover; border-radius:4px;"><i class="fas fa-times" style="position:absolute; top:-5px; right:-5px; background:#e74c3c; color:white; border-radius:50%; padding:3px; font-size:8px; cursor:pointer;" onclick="fotosProductoCatalogo.splice(${i},1); renderPreviewFotos();"></i></div>`; }); }
+        let galeriaActiva = []; let indiceGaleria = 0;
+        function abrirGaleria(cod) { let p = pdvInventario.find(x => x.codigo === cod); if(!p || !p.fotos || p.fotos.length === 0) return; galeriaActiva = p.fotos; indiceGaleria = 0; document.getElementById('modal-galeria-fotos').style.display = 'flex'; actualizarImagenGaleria(); }
+        function cambiarFoto(dir) { indiceGaleria += dir; if(indiceGaleria < 0) indiceGaleria = galeriaActiva.length - 1; if(indiceGaleria >= galeriaActiva.length) indiceGaleria = 0; actualizarImagenGaleria(); }
+        function actualizarImagenGaleria() { document.getElementById('galeria-img-activa').src = '/static/uploads/' + galeriaActiva[indiceGaleria]; document.getElementById('galeria-indicador').innerText = `Foto ${indiceGaleria + 1} de ${galeriaActiva.length}`; }
+
+        function agregarInputDinamico(containerId, placeholder, className, type="text", val="") { let c = document.getElementById(containerId); let d = document.createElement('div'); d.style.display = 'flex'; d.style.gap = '5px'; d.style.marginBottom = '5px'; d.innerHTML = `<input type="${type}" class="${className}" placeholder="${placeholder}" value="${val}" style="margin:0; flex:1;"><button class="btn" style="width:auto; background:#e74c3c; margin:0; padding:10px;" onclick="this.parentElement.remove()"><i class="fas fa-times"></i></button>`; c.appendChild(d); }
+        function extractInputs(className) { return Array.from(document.querySelectorAll('.' + className)).map(i => i.value).filter(v => v.trim() !== ''); }
+
+        let contProvCosto = 1; function agregarFilaProvCosto() { contProvCosto++; let c = document.getElementById('prod-prov-costo-caja'); let d = document.createElement('div'); d.className = 'form-row fila-pc'; d.style.marginBottom = '5px'; let opts = '<option value="General">Proveedor General / Local</option>'; pdvProveedores.forEach(p => opts += `<option value="${p.nombre}">${p.nombre}</option>`); d.innerHTML = `<select class="pc-prov" style="flex:1; margin:0;">${opts}</select><input type="number" class="pc-costo-sin-imp" placeholder="Costo S/Imp $" style="flex:1; margin:0;" oninput="recalcularUtilidadUI()"><input type="number" class="pc-costo-con-imp" placeholder="Costo C/Imp $" style="flex:1; margin:0;" disabled style="color:#2ecc71; background:rgba(0,0,0,0.8);"><button class="btn" style="width:auto; background:#e74c3c; margin:0;" onclick="this.parentElement.remove(); recalcularUtilidadUI();"><i class="fas fa-times"></i></button>`; c.appendChild(d); }
+        let contPrecio = 1; function agregarFilaPrecio() { contPrecio++; let c = document.getElementById('prod-precios-caja'); let d = document.createElement('div'); d.className = 'form-row fila-pr'; d.style.marginBottom = '5px'; d.dataset.idx = contPrecio; d.innerHTML = `<span style="font-size:11px; color:#aaa; width:50px;">Precio ${contPrecio}:</span><input type="number" class="pr-util" placeholder="Utilidad %" style="flex:1; margin:0;" oninput="recalcularDesdeUtil(this)"><input type="number" class="pr-val-sin" placeholder="Precio S/Imp $" style="flex:1; margin:0;" oninput="recalcularDesdeSinImp(this)"><input type="number" class="pr-val-con" placeholder="Precio C/Imp $" style="flex:1; margin:0; color:#f1c40f;" oninput="recalcularDesdeConImp(this)"><button class="btn" style="width:auto; background:#e74c3c; margin:0;" onclick="this.parentElement.remove()"><i class="fas fa-times"></i></button>`; c.appendChild(d); }
+
+        function evaluarMetodoPago() { let m = document.getElementById('venta-metodo').value; let ref = document.getElementById('venta-referencia'); if(m === 'Tarjeta' || m === 'Transferencia' || m === 'Cheque' || m === 'Otro') ref.style.display = 'block'; else { ref.style.display = 'none'; ref.value = ''; } if(m === 'Crédito' && clienteActual === 'Mostrador') { alert("⚠️ Debe asociar un cliente registrado para dar crédito."); document.getElementById('venta-metodo').value = 'Efectivo'; evaluarMetodoPago(); } }
+        let contGastos = 0; function agregarGastoExtraUI() { contGastos++; let cj = document.getElementById('caja-gastos-extras'); let div = document.createElement('div'); div.className = 'form-row'; div.id = 'gex-' + contGastos; div.innerHTML = `<input type="text" class="gex-con" placeholder="Concepto (Ej. Envío)" style="flex:2;"><input type="number" class="gex-mon" placeholder="$" style="flex:1;" oninput="actualizarTotalVenta()"><button class="btn" style="width:auto; background:#e74c3c;" onclick="document.getElementById('gex-${contGastos}').remove(); actualizarTotalVenta();"><i class="fas fa-times"></i></button>`; cj.appendChild(div); }
+
+        function recalcularUtilidadUI() { let imp = parseFloat(document.getElementById('prod-impuestos').value) || 0; let factorImp = 1 + (imp / 100); let costos_sin = []; document.querySelectorAll('.fila-pc').forEach(f => { let c_sin = parseFloat(f.querySelector('.pc-costo-sin-imp').value) || 0; costos_sin.push(c_sin); f.querySelector('.pc-costo-con-imp').value = (c_sin * factorImp).toFixed(2); }); let costo_mayor_sin = costos_sin.length > 0 ? Math.max(...costos_sin) : 0; document.querySelectorAll('.fila-pr').forEach(f => { let pr_sin = parseFloat(f.querySelector('.pr-val-sin').value) || 0; let ut = f.querySelector('.pr-util'); let pr_con = f.querySelector('.pr-val-con'); if (costo_mayor_sin > 0 && pr_sin > 0) { ut.value = (((pr_sin - costo_mayor_sin) / costo_mayor_sin) * 100).toFixed(6); } pr_con.value = (pr_sin * factorImp).toFixed(2); }); }
+        function recalcularDesdeUtil(obj) { let imp = parseFloat(document.getElementById('prod-impuestos').value) || 0; let factorImp = 1 + (imp / 100); let costos_sin = Array.from(document.querySelectorAll('.pc-costo-sin-imp')).map(i => parseFloat(i.value)||0); let costo_mayor_sin = costos_sin.length > 0 ? Math.max(...costos_sin) : 0; let row = obj.closest('.fila-pr'); let util = parseFloat(obj.value) || 0; if (costo_mayor_sin > 0) { let p_sin = costo_mayor_sin * (1 + (util / 100)); row.querySelector('.pr-val-sin').value = p_sin.toFixed(6); row.querySelector('.pr-val-con').value = (p_sin * factorImp).toFixed(2); } }
+        function recalcularDesdeSinImp(obj) { let imp = parseFloat(document.getElementById('prod-impuestos').value) || 0; let factorImp = 1 + (imp / 100); let costos_sin = Array.from(document.querySelectorAll('.pc-costo-sin-imp')).map(i => parseFloat(i.value)||0); let costo_mayor_sin = costos_sin.length > 0 ? Math.max(...costos_sin) : 0; let row = obj.closest('.fila-pr'); let p_sin = parseFloat(obj.value) || 0; if (costo_mayor_sin > 0) { row.querySelector('.pr-util').value = (((p_sin - costo_mayor_sin) / costo_mayor_sin) * 100).toFixed(6); } row.querySelector('.pr-val-con').value = (p_sin * factorImp).toFixed(2); }
+        function recalcularDesdeConImp(obj) { let imp = parseFloat(document.getElementById('prod-impuestos').value) || 0; let factorImp = 1 + (imp / 100); let costos_sin = Array.from(document.querySelectorAll('.pc-costo-sin-imp')).map(i => parseFloat(i.value)||0); let costo_mayor_sin = costos_sin.length > 0 ? Math.max(...costos_sin) : 0; let row = obj.closest('.fila-pr'); let p_con = parseFloat(obj.value) || 0; let p_sin = p_con / factorImp; row.querySelector('.pr-val-sin').value = p_sin.toFixed(6); if (costo_mayor_sin > 0) { row.querySelector('.pr-util').value = (((p_sin - costo_mayor_sin) / costo_mayor_sin) * 100).toFixed(6); } }
+
+        function limpiarFormProducto() { document.getElementById('prod-cod-principal').value = ''; document.getElementById('prod-cod-principal').disabled = false; document.getElementById('prod-codigos-caja').innerHTML = '<input type="text" id="prod-cod-principal" class="prod-cod-val" placeholder="Código Principal *" style="margin-bottom:5px; border-color:var(--accent);">'; document.getElementById('prod-nombre').value = ''; document.getElementById('prod-carac').value = ''; document.getElementById('prod-depto').value = ''; document.getElementById('prod-categoria').value = ''; document.getElementById('prod-impuestos').value = '16'; document.getElementById('prod-ctrl-inv').checked = true; fotosProductoCatalogo = []; renderPreviewFotos(); document.getElementById('prod-prov-costo-caja').innerHTML = `<div class="form-row fila-pc" style="margin-bottom:5px;"><select class="pc-prov" style="flex:1; margin:0;" id="select-prov-principal"><option value="General">Proveedor General / Local</option></select><input type="number" class="pc-costo-sin-imp" placeholder="Costo S/Imp $" style="flex:1; margin:0;" oninput="recalcularUtilidadUI()"><input type="number" class="pc-costo-con-imp" placeholder="Costo C/Imp $" style="flex:1; margin:0;" disabled style="color:#2ecc71; background:rgba(0,0,0,0.8);"></div>`; document.getElementById('prod-precios-caja').innerHTML = `<div class="form-row fila-pr" style="margin-bottom:5px;"><span style="font-size:11px; color:#aaa; width:50px;">Precio 1:</span><input type="number" class="pr-util" placeholder="Utilidad %" style="flex:1; margin:0;" oninput="recalcularDesdeUtil(this)"><input type="number" class="pr-val-sin" placeholder="Precio S/Imp $" style="flex:1; margin:0;" oninput="recalcularDesdeSinImp(this)"><input type="number" class="pr-val-con" placeholder="Precio C/Imp $" style="flex:1; margin:0; color:#f1c40f;" oninput="recalcularDesdeConImp(this)"></div>`; actualizarSelectsProveedores(); contProvCosto = 1; contPrecio = 1; }
+        function guardarProductoCatalogo() { let cod_prin = document.getElementById('prod-cod-principal').value; let nom = document.getElementById('prod-nombre').value; if(!cod_prin || !nom) return showToast("Error", "Código principal y Nombre obligatorios."); let codigos = extractInputs('prod-cod-val'); let proveedores = []; document.querySelectorAll('.fila-pc').forEach(r => proveedores.push({ prov: r.querySelector('.pc-prov').value, costo_sin_impuesto: parseFloat(r.querySelector('.pc-costo-sin-imp').value)||0, costo_con_impuesto: parseFloat(r.querySelector('.pc-costo-con-imp').value)||0 })); let precios = []; let utilidades = []; let precios_con = []; document.querySelectorAll('.fila-pr').forEach(r => { precios.push(parseFloat(r.querySelector('.pr-val-sin').value)||0); precios_con.push(parseFloat(r.querySelector('.pr-val-con').value)||0); utilidades.push(parseFloat(r.querySelector('.pr-util').value)||0); }); let costos_sin = proveedores.map(p => p.costo_sin_impuesto); let costo_mayor_sin = costos_sin.length > 0 ? Math.max(...costos_sin) : 0; let data = { codigo: cod_prin, codigos: codigos, fotos: fotosProductoCatalogo, descripcion: nom, caracteristicas: document.getElementById('prod-carac').value, departamento: document.getElementById('prod-depto').value, categoria: document.getElementById('prod-categoria').value, unidad: document.getElementById('prod-unidad').value, control_inventario: document.getElementById('prod-ctrl-inv').checked, impuestos: parseFloat(document.getElementById('prod-impuestos').value)||0, proveedores_costos: proveedores, costo_neto: costo_mayor_sin, precios: precios, precios_con_impuesto: precios_con, utilidades: utilidades, precio_1: precios_con.length > 0 ? precios_con[0] : 0 }; emitOrQueue('guardar_producto_catalogo', data); limpiarFormProducto(); }
+        function editarProductoCatalogo(codigo) { let prod = pdvInventario.find(p => p.codigo === codigo); if(!prod) return; limpiarFormProducto(); document.getElementById('prod-cod-principal').value = prod.codigo; document.getElementById('prod-cod-principal').disabled = true; fotosProductoCatalogo = prod.fotos || []; renderPreviewFotos(); let cajaC = document.getElementById('prod-codigos-caja'); (prod.codigos || [prod.codigo]).forEach(c => { if(c !== prod.codigo) { let d = document.createElement('div'); d.style.display='flex'; d.style.gap='5px'; d.style.marginBottom='5px'; d.innerHTML=`<input type="text" class="prod-cod-val" value="${c}" style="margin:0; flex:1;"><button class="btn" style="width:auto; background:#e74c3c; margin:0; padding:10px;" onclick="this.parentElement.remove()"><i class="fas fa-times"></i></button>`; cajaC.appendChild(d); } }); document.getElementById('prod-nombre').value = prod.descripcion || ''; document.getElementById('prod-carac').value = prod.caracteristicas || ''; document.getElementById('prod-depto').value = prod.departamento || ''; document.getElementById('prod-categoria').value = prod.categoria || ''; document.getElementById('prod-unidad').value = prod.unidad || 'PZA'; document.getElementById('prod-ctrl-inv').checked = prod.control_inventario !== false; document.getElementById('prod-impuestos').value = prod.impuestos || 0; if(prod.proveedores_costos && prod.proveedores_costos.length > 0) { let pc = document.getElementById('prod-prov-costo-caja'); pc.innerHTML = ''; contProvCosto = 0; let opts = '<option value="General">Proveedor General</option>'; pdvProveedores.forEach(p => opts += `<option value="${p.nombre}">${p.nombre}</option>`); prod.proveedores_costos.forEach((pv, i) => { contProvCosto++; let nSelect = opts.replace(`value="${pv.prov}"`, `value="${pv.prov}" selected`); pc.innerHTML += `<div class="form-row fila-pc" style="margin-bottom:5px;"><select class="pc-prov" style="flex:1; margin:0;">${nSelect}</select><input type="number" class="pc-costo-sin-imp" value="${pv.costo_sin_impuesto || pv.costo || prod.costo_neto}" placeholder="Costo S/Imp $" style="flex:1; margin:0;" oninput="recalcularUtilidadUI()"><input type="number" class="pc-costo-con-imp" value="${pv.costo_con_impuesto || 0}" placeholder="Costo C/Imp $" style="flex:1; margin:0;" disabled style="color:#2ecc71; background:rgba(0,0,0,0.8);">${i>0?'<button class="btn" style="width:auto; background:#e74c3c; margin:0;" onclick="this.parentElement.remove(); recalcularUtilidadUI();"><i class="fas fa-times"></i></button>':''}</div>`; }); } else { document.querySelector('.pc-costo-sin-imp').value = prod.costo_neto || 0; } if(prod.precios && prod.precios.length > 0) { let pc = document.getElementById('prod-precios-caja'); pc.innerHTML = ''; contPrecio = 0; prod.precios.forEach((pr_sin, i) => { contPrecio++; let pr_con = (prod.precios_con_impuesto && prod.precios_con_impuesto.length > i) ? prod.precios_con_impuesto[i] : (i===0 ? prod.precio_1 : pr_sin); let ut = (prod.utilidades && prod.utilidades.length > i) ? prod.utilidades[i] : 0; pc.innerHTML += `<div class="form-row fila-pr" style="margin-bottom:5px;"><span style="font-size:11px; color:#aaa; width:50px;">Precio ${contPrecio}:</span><input type="number" class="pr-util" value="${ut}" placeholder="Utilidad %" style="flex:1; margin:0;" oninput="recalcularDesdeUtil(this)"><input type="number" class="pr-val-sin" value="${pr_sin}" placeholder="Precio S/Imp $" style="flex:1; margin:0;" oninput="recalcularDesdeSinImp(this)"><input type="number" class="pr-val-con" value="${pr_con}" placeholder="Precio C/Imp $" style="flex:1; margin:0; color:#f1c40f;" oninput="recalcularDesdeConImp(this)">${i>0?'<button class="btn" style="width:auto; background:#e74c3c; margin:0;" onclick="this.parentElement.remove()"><i class="fas fa-times"></i></button>':''}</div>`; }); } else { document.querySelector('.pr-val-con').value = prod.precio_1 || 0; } recalcularUtilidadUI(); }
+        function renderCatProductos() { let tbody = document.getElementById('lista-cat-productos'); if(!tbody) return; tbody.innerHTML = ''; let f = document.getElementById('buscador-cat-prod').value.toLowerCase(); pdvInventario.forEach(p => { if((p.codigos||[p.codigo]).some(c => c.toLowerCase().includes(f)) || p.descripcion.toLowerCase().includes(f)) { tbody.innerHTML += `<tr><td><b style="color:var(--accent);">${p.codigo}</b></td><td>${p.descripcion}</td><td><b style="color:#2ecc71;">${p.stock || 0}</b></td><td><b style="color:#f1c40f;">$${(p.precios_con_impuesto ? p.precios_con_impuesto[0] : (p.precio_1 || 0)).toFixed(2)}</b></td><td><button class="btn" style="background:#f39c12; width:auto; padding:4px 8px;" onclick="editarProductoCatalogo('${p.codigo}')"><i class="fas fa-edit"></i></button> <button class="btn" style="background:#e74c3c; width:auto; padding:4px 8px;" onclick="if(confirm('¿Eliminar producto?')) emitOrQueue('eliminar_producto_catalogo', {codigo: '${p.codigo}'})"><i class="fas fa-trash"></i></button></td></tr>`; } }); }
+        socket.on('actualizar_inventario', i => { pdvInventario = i; renderCatProductos(); });
+
+        function limpiarFormCliente() { document.getElementById('cli-clave').value=''; document.getElementById('cli-clave').disabled=false; document.getElementById('cli-nombre').value=''; document.getElementById('cli-alias').value=''; document.getElementById('cli-precio').value='1'; document.getElementById('cli-limite').value='0'; document.getElementById('cli-dias').value='0'; document.getElementById('cli-tels-caja').innerHTML='<input type="text" class="cli-tel-val" placeholder="Teléfono Principal">'; document.getElementById('cli-cors-caja').innerHTML='<input type="email" class="cli-cor-val" placeholder="Correo Principal">'; document.getElementById('cli-dom-val').value=''; }
+        function guardarClienteForm() { let c = document.getElementById('cli-clave').value; let n = document.getElementById('cli-nombre').value; if(!c || !n) return showToast("Error", "Clave y Nombre requeridos."); let data = { clave: c, nombre: n, alias: document.getElementById('cli-alias').value, num_precio: parseInt(document.getElementById('cli-precio').value) || 1, telefonos: extractInputs('cli-tel-val'), correos: extractInputs('cli-cor-val'), domicilios: [{ tipo: document.getElementById('cli-dom-tipo').value, direccion: document.getElementById('cli-dom-val').value }], limite_credito: parseFloat(document.getElementById('cli-limite').value) || 0, dias_credito: parseInt(document.getElementById('cli-dias').value) || 0 }; emitOrQueue('guardar_cliente', data); limpiarFormCliente(); showToast("Éxito", "Cliente Guardado"); }
+        function editarCliente(clave) { let c = pdvClientes.find(x => x.clave === clave); if(!c) return; limpiarFormCliente(); document.getElementById('cli-clave').value = c.clave; document.getElementById('cli-clave').disabled = true; document.getElementById('cli-nombre').value = c.nombre; document.getElementById('cli-alias').value = c.alias||''; document.getElementById('cli-precio').value = c.num_precio||1; document.getElementById('cli-limite').value = c.limite_credito||0; document.getElementById('cli-dias').value = c.dias_credito||0; document.getElementById('cli-tels-caja').innerHTML = ''; if(c.telefonos && c.telefonos.length>0) { c.telefonos.forEach((t, i) => { if(i===0) document.getElementById('cli-tels-caja').innerHTML += `<input type="text" class="cli-tel-val" value="${t}" style="margin-bottom:5px;">`; else agregarInputDinamico('cli-tels-caja', 'Teléfono', 'cli-tel-val', 'text', t); }); } else { document.getElementById('cli-tels-caja').innerHTML = `<input type="text" class="cli-tel-val" placeholder="Teléfono Principal">`; } document.getElementById('cli-cors-caja').innerHTML = ''; if(c.correos && c.correos.length>0) { c.correos.forEach((cor, i) => { if(i===0) document.getElementById('cli-cors-caja').innerHTML += `<input type="email" class="cli-cor-val" value="${cor}" style="margin-bottom:5px;">`; else agregarInputDinamico('cli-cors-caja', 'Correo', 'cli-cor-val', 'email', cor); }); } else { document.getElementById('cli-cors-caja').innerHTML = `<input type="email" class="cli-cor-val" placeholder="Correo Principal">`; } if(c.domicilios && c.domicilios.length>0) { document.getElementById('cli-dom-tipo').value = c.domicilios[0].tipo||'Casa'; document.getElementById('cli-dom-val').value = c.domicilios[0].direccion||''; } }
+
+        function limpiarFormProveedor() { document.getElementById('prv-nombre').value=''; document.getElementById('prv-nombre').disabled=false; document.getElementById('prv-alias').value=''; document.getElementById('prv-domicilio').value=''; document.getElementById('prv-comentario').value=''; document.getElementById('prv-tels-caja').innerHTML='<input type="text" class="prv-tel-val" placeholder="Teléfono Principal">'; document.getElementById('prv-cors-caja').innerHTML='<input type="email" class="prv-cor-val" placeholder="Correo Principal">'; document.getElementById('prv-logo-guardado').value=''; document.getElementById('prv-logo-input').value=''; }
+        async function guardarProveedorForm() { let n = document.getElementById('prv-nombre').value; if(!n) return showToast("Error", "Nombre requerido."); let logoFile = document.getElementById('prv-logo-input').files[0]; let logoGuardado = document.getElementById('prv-logo-guardado').value; if(logoFile) { let fd = new FormData(); fd.append('file', logoFile); try { let res = await fetch('/upload_file', {method:'POST', body:fd}); let rd = await res.json(); if(rd.filename) logoGuardado = rd.filename; } catch(e){} } let data = { nombre: n, alias: document.getElementById('prv-alias').value, logo: logoGuardado, telefonos: extractInputs('prv-tel-val'), correos: extractInputs('prv-cor-val'), domicilio: document.getElementById('prv-domicilio').value, comentario: document.getElementById('prv-comentario').value }; emitOrQueue('guardar_proveedor', data); limpiarFormProveedor(); showToast("Éxito", "Proveedor Guardado"); }
+        function editarProveedor(nom) { let p = pdvProveedores.find(x => x.nombre === nom); if(!p) return; limpiarFormProveedor(); document.getElementById('prv-nombre').value = p.nombre; document.getElementById('prv-nombre').disabled = true; document.getElementById('prv-alias').value = p.alias||''; document.getElementById('prv-domicilio').value = p.domicilio||''; document.getElementById('prv-comentario').value = p.comentario||''; document.getElementById('prv-logo-guardado').value = p.logo||''; document.getElementById('prv-tels-caja').innerHTML = ''; if(p.telefonos && p.telefonos.length>0) { p.telefonos.forEach((t, i) => { if(i===0) document.getElementById('prv-tels-caja').innerHTML += `<input type="text" class="prv-tel-val" value="${t}" style="margin-bottom:5px;">`; else agregarInputDinamico('prv-tels-caja', 'Teléfono', 'prv-tel-val', 'text', t); }); } else { document.getElementById('prv-tels-caja').innerHTML = `<input type="text" class="prv-tel-val" placeholder="Teléfono Principal">`; } document.getElementById('prv-cors-caja').innerHTML = ''; if(p.correos && p.correos.length>0) { p.correos.forEach((cor, i) => { if(i===0) document.getElementById('prv-cors-caja').innerHTML += `<input type="email" class="prv-cor-val" value="${cor}" style="margin-bottom:5px;">`; else agregarInputDinamico('prv-cors-caja', 'Correo', 'prv-cor-val', 'email', cor); }); } else { document.getElementById('prv-cors-caja').innerHTML = `<input type="email" class="prv-cor-val" placeholder="Correo Principal">`; } }
+
+        function crearClienteDesdeModal() { let c = document.getElementById('mcl-clave').value; let n = document.getElementById('mcl-nombre').value; if(!c || !n) return alert("RFC y Nombre son obligatorios."); emitOrQueue('guardar_cliente', { clave: c, nombre: n, alias: document.getElementById('mcl-alias').value, num_precio: parseInt(document.getElementById('mcl-precio').value)||1, telefonos: [], correos: [], domicilios: [], limite_credito: parseFloat(document.getElementById('mcl-limite').value)||0, dias_credito: parseInt(document.getElementById('mcl-dias').value)||0 }); seleccionarClienteParaVenta(n, parseInt(document.getElementById('mcl-precio').value)||1); }
+        socket.on('actualizar_clientes', c => { pdvClientes = c; renderListaClientes(); filtrarModalClientes(); }); socket.on('actualizar_proveedores', p => { pdvProveedores = p; renderListaProveedores(); actualizarSelectsProveedores(); }); socket.on('actualizar_cuentas_clientes', cc => { cuentasClientesGlobal = cc; if(document.getElementById('modal-historial-cliente').style.display === 'flex') { abrirHistorialCliente(document.getElementById('hc-nombre-ui').innerText); }});
+
+        function seleccionarClienteParaVenta(nom, precio=1) { clienteActual = nom; numPrecioClienteActual = precio; document.getElementById('lbl-cliente-actual').innerText = nom + (nom!=='Mostrador' ? ` (Lista de Precio ${precio})` : ''); document.getElementById('modal-clientes-pos').style.display = 'none'; }
+        function filtrarModalClientes() { let list = document.getElementById('lista-clientes-modal'); list.innerHTML = ''; let b = document.getElementById('busqueda-cliente-pos').value.toLowerCase(); pdvClientes.forEach(c => { if(c.nombre.toLowerCase().includes(b) || c.clave.toLowerCase().includes(b)) { list.innerHTML += `<div style="padding:10px; border-bottom:1px solid #333; cursor:pointer;" onclick="seleccionarClienteParaVenta('${c.nombre}', ${c.num_precio||1})"><b>${c.nombre}</b> <span style="color:#aaa; font-size:11px;">[L. Precio ${c.num_precio||1}]</span></div>`; } }); }
+        function intentarEliminarCliente(clave, nombre, e) { e.stopPropagation(); emitOrQueue('check_eliminar_cliente', {clave: clave, nombre: nombre}); }
+        socket.on('respuesta_eliminar_cliente', (d) => { if(d.historial) { if(confirm(`⚠️ ATENCIÓN: El cliente ${d.nombre} tiene compras. ¿Forzar eliminación?`)) emitOrQueue('eliminar_cliente_confirmado', {clave: d.clave}); } else { if(confirm(`¿Eliminar al cliente ${d.nombre}?`)) emitOrQueue('eliminar_cliente_confirmado', {clave: d.clave}); } });
+        function intentarEliminarProveedor(nombre, e) { e.stopPropagation(); emitOrQueue('check_eliminar_proveedor', {nombre: nombre}); }
+        socket.on('respuesta_eliminar_proveedor', (d) => { if(d.historial) { if(confirm(`⚠️ ATENCIÓN: El proveedor ${d.nombre} tiene mercancía enlazada. ¿Forzar eliminación?`)) emitOrQueue('eliminar_proveedor_confirmado', {nombre: d.nombre}); } else { if(confirm(`¿Eliminar proveedor ${d.nombre}?`)) emitOrQueue('eliminar_proveedor_confirmado', {nombre: d.nombre}); } });
+
+        function abrirHistorialCliente(nom) { document.getElementById('hc-nombre-ui').innerText = nom; let list = document.getElementById('hc-lista-movimientos'); list.innerHTML = ''; let deuda = 0; cuentasClientesGlobal.slice().reverse().forEach(cc => { if(cc.cliente === nom) { if(cc.tipo === 'Cargo') deuda += cc.monto; else deuda -= cc.monto; let col = cc.tipo === 'Cargo' ? '#e74c3c' : '#2ecc71'; let ic = cc.tipo === 'Cargo' ? 'fa-shopping-cart' : 'fa-hand-holding-usd'; list.innerHTML += `<div style="background:rgba(255,255,255,0.05); padding:8px; margin-bottom:4px; border-left:4px solid ${col}; display:flex; justify-content:space-between;"><span><i class="fas ${ic}" style="color:${col};"></i> ${cc.concepto} <small style="color:#aaa;">(${cc.fecha_hora})</small></span><b style="color:${col};">$${cc.monto.toFixed(2)}</b></div>`; } }); document.getElementById('hc-deuda-ui').innerText = "$" + Math.max(0, deuda).toFixed(2); document.getElementById('modal-historial-cliente').style.display = 'flex'; }
+        function renderListaClientes() { let list = document.getElementById('lista-clientes-ui'); if(!list) return; list.innerHTML = ''; pdvClientes.forEach(c => { list.innerHTML += `<div style="background:rgba(255,255,255,0.02); padding:12px; margin-bottom:5px; border-left:4px solid #3498db; border-radius:4px; cursor:pointer;" onclick="abrirHistorialCliente('${c.nombre}')"><div style="float:right; display:flex; gap:5px;"><button class="btn" style="background:#f39c12; width:auto; padding:3px 6px; font-size:10px;" onclick="event.stopPropagation(); editarCliente('${c.clave}')"><i class="fas fa-edit"></i></button><button class="btn" style="background:#e74c3c; width:auto; padding:3px 6px; font-size:10px;" onclick="intentarEliminarCliente('${c.clave}', '${c.nombre}', event)"><i class="fas fa-trash"></i></button></div><strong style="color:#f3f4f6;">${c.nombre}</strong> <small>[Clave: ${c.clave}]</small><br><span style="font-size:11px; color:#f1c40f;">Lista Precio: ${c.num_precio||1} | Crédito: $${c.limite_credito||0} | Días: ${c.dias_credito||0}</span></div>`; }); }
+        function renderListaProveedores() { let list = document.getElementById('lista-proveedores-ui'); if(!list) return; list.innerHTML = ''; pdvProveedores.forEach(p => { let lg = p.logo ? `<img src="/static/uploads/${p.logo}" style="width:30px; height:30px; border-radius:4px; object-fit:cover; margin-right:10px; float:left;">` : ''; list.innerHTML += `<div style="background:rgba(255,255,255,0.02); padding:12px; margin-bottom:5px; border-left:4px solid #e67e22; border-radius:4px; overflow:hidden;">${lg}<div style="float:right; display:flex; gap:5px;"><button class="btn" style="background:#f39c12; width:auto; padding:3px 6px; font-size:10px;" onclick="editarProveedor('${p.nombre}')"><i class="fas fa-edit"></i></button><button class="btn" style="background:#e74c3c; width:auto; padding:3px 6px; font-size:10px;" onclick="intentarEliminarProveedor('${p.nombre}', event)"><i class="fas fa-trash"></i></button></div><strong style="color:#f3f4f6;">${p.nombre}</strong> <br><small>[Alias: ${p.alias||'N/A'}]</small></div>`; }); }
+        function actualizarSelectsProveedores() { let sc = document.getElementById('select-prov-principal'); if(sc) { let b = '<option value="General">Proveedor General / Local</option>'; pdvProveedores.forEach(p => b += `<option value="${p.nombre}">${p.nombre}</option>`); sc.innerHTML = b; } let co = document.getElementById('compra-proveedor'); if(co) { let bc = ''; pdvProveedores.forEach(p => bc += `<option value="${p.nombre}">${p.nombre}</option>`); co.innerHTML = bc; } }
+
+        function evaluarMetodoAbono() { let m = document.getElementById('hc-abono-metodo').value; let r = document.getElementById('hc-abono-ref'); if(m !== 'Efectivo') r.style.display = 'block'; else { r.style.display = 'none'; r.value=''; } }
+        function registrarAbonoModal() { let c = document.getElementById('hc-nombre-ui').innerText; let m = parseFloat(document.getElementById('hc-abono-monto').value); let met = document.getElementById('hc-abono-metodo').value; let ref = document.getElementById('hc-abono-ref').value; if(!m) return alert("Ingrese un monto."); emitOrQueue('registrar_abono_cliente', { cliente: c, monto: m, metodo: met, referencia: ref }); document.getElementById('hc-abono-monto').value = ''; document.getElementById('hc-abono-ref').value = ''; alert("Abono registrado."); }
+
+        function agregarRápidoAlCarrito() { let nom = document.getElementById('rap-nombre').value; let pr = parseFloat(document.getElementById('rap-precio').value); let cn = parseFloat(document.getElementById('rap-cant').value)||1; if(!nom || !pr) return alert("Faltan datos."); carritoVenta.push({ codigo: "RAPIDO-" + Date.now().toString().slice(-4), descripcion: nom, cantidad: cn, precio_venta: pr, precio_compra: 0 }); renderCarrito(); document.getElementById('modal-producto-rapido').style.display='none'; document.getElementById('rap-nombre').value=''; document.getElementById('rap-precio').value=''; document.getElementById('rap-cant').value='1'; }
+        function agregarAlCarrito() { let cod = document.getElementById('venta-codigo').value; let cant = parseFloat(document.getElementById('venta-cant').value) || 1; if(!cod) return; let item = pdvInventario.find(i => (i.codigos||[i.codigo]).some(c => c.toLowerCase() === cod.toLowerCase()) || i.descripcion.toLowerCase().includes(cod.toLowerCase())); let desc = item ? item.descripcion : cod; let precio = 0; if (item) { if(item.precios_con_impuesto && item.precios_con_impuesto.length >= numPrecioClienteActual) { precio = item.precios_con_impuesto[numPrecioClienteActual - 1]; } else { precio = item.precio_1; } } else { precio = parseFloat(prompt("Producto externo. Defina precio manual:")); if(isNaN(precio)) return; } carritoVenta.push({ codigo: item ? item.codigo : ("LOB-" + Date.now().toString().slice(-4)), descripcion: desc, cantidad: cant, precio_venta: precio, precio_compra: item ? item.costo_neto : 0, fotos: item ? item.fotos : [] }); renderCarrito(); document.getElementById('venta-codigo').value = ''; document.getElementById('venta-cant').value = '1'; }
+        function renderCarrito() { let body = document.getElementById('lista-carrito'); body.innerHTML = ''; carritoVenta.forEach((p, i) => { let sub = p.cantidad * p.precio_venta; let fotoHtml = ''; if(p.fotos && p.fotos.length > 0) { fotoHtml = `<img src="/static/uploads/${p.fotos[0]}" class="foto-miniatura" onclick="abrirGaleria('${p.codigo}')">`; } body.innerHTML += `<tr><td>${fotoHtml}</td><td>${p.descripcion}</td><td>${p.cantidad}</td><td>$${p.precio_venta.toFixed(2)}</td><td>$${sub.toFixed(2)}</td><td><button class="btn" style="background:#e74c3c; padding:4px 8px;" onclick="carritoVenta.splice(${i},1); renderCarrito();"><i class="fas fa-trash"></i></button></td></tr>`; }); actualizarTotalVenta(); }
+        function actualizarTotalVenta() { let total = 0; carritoVenta.forEach(p => { total += (p.cantidad * p.precio_venta); }); document.querySelectorAll('.gex-mon').forEach(inp => { total += (parseFloat(inp.value)||0); }); document.getElementById('venta-total-ui').innerText = "$" + total.toFixed(2); }
+        function procesarVenta() { if(carritoVenta.length === 0) return showToast("Error", "Carrito vacío"); let met = document.getElementById('venta-metodo').value; if(met === 'Crédito' && clienteActual === 'Mostrador') return alert("Seleccione un cliente válido para crédito."); let gastosExtra = []; let rows = document.getElementById('caja-gastos-extras').children; for(let r of rows) { let c = r.querySelector('.gex-con').value; let m = parseFloat(r.querySelector('.gex-mon').value)||0; if(c && m) gastosExtra.push({concepto: c, monto: m}); } let tc = parseFloat(document.getElementById('venta-total-ui').innerText.replace('$','')); let com = document.getElementById('venta-comentario').value; let data = { cliente: clienteActual, metodo_pago: met, referencia: document.getElementById('venta-referencia').value, origen: document.getElementById('venta-origen').value, gastos_adicionales: gastosExtra, comentario: com, productos: carritoVenta, total: tc }; emitOrQueue('registrar_venta_pdv', data); carritoVenta = []; renderCarrito(); document.getElementById('caja-gastos-extras').innerHTML = ''; contGastos = 0; document.getElementById('venta-referencia').value = ''; document.getElementById('venta-comentario').value = ''; clienteActual = 'Mostrador'; numPrecioClienteActual = 1; document.getElementById('lbl-cliente-actual').innerText = 'Mostrador'; document.getElementById('venta-metodo').value = 'Efectivo'; evaluarMetodoPago(); showToast("Éxito", "Ticket cerrado correctamente."); }
+
+        function abrirDetalleTicket(folio) {
+            let v = ventasGlobales.find(x => x.id === folio); if(!v) return;
+            let html = `<div class="no-print" style="display:flex; justify-content:space-between; margin-bottom:15px;"><h2 style="margin:0; color:#3498db;">Detalle Venta #${v.id}</h2><button class="btn" style="width:auto; background:#e74c3c;" onclick="document.getElementById('modal-detalle-ticket').style.display='none'">CERRAR</button></div>`;
+            html += `<div id="print-area" style="background:#fff; color:#000; padding:20px; border-radius:8px;"><div style="display:flex; justify-content:space-between; border-bottom:2px solid #eee; padding-bottom:10px; margin-bottom:15px;"><div><h3 style="margin:0; color:#333;">TICKET DE VENTA #${v.id}</h3><div style="font-size:12px; color:#666;">Fecha: ${v.fecha_registro}</div><div style="font-size:12px; color:#666;">Cliente: <b>${v.cliente}</b></div></div><div style="text-align:right; font-size:12px; color:#666;">Método: ${v.metodo_pago} <br>Ref: ${v.referencia || 'N/A'} <br>Atendió: ${v.registrado_por}</div></div>`;
+            html += `<table style="width:100%; border-collapse:collapse; font-size:12px; margin-bottom:15px;" id="tabla-detalles-print"><thead style="background:#f8f9fa; border-bottom:1px solid #ddd;"><tr><th style="padding:8px; text-align:left;">Cant.</th><th style="padding:8px; text-align:left;">Descripción</th><th style="padding:8px; text-align:right;">Precio</th><th style="padding:8px; text-align:right;">Importe</th><th class="no-print" style="padding:8px; text-align:center;">Devolver</th></tr></thead><tbody>`;
+            v.productos.forEach((p, i) => { let devInput = v.devuelta_totalmente ? `<span style="color:red">Devuelto</span>` : `<input type="number" id="dev-cant-${i}" max="${p.cantidad}" min="0" value="0" style="width:60px; padding:2px; margin:0; background:#eee; color:#000; border:1px solid #ccc;">`; html += `<tr style="border-bottom:1px solid #eee;"><td style="padding:8px;">${p.cantidad}</td><td style="padding:8px;"><b>${p.codigo}</b><br>${p.descripcion}</td><td style="padding:8px; text-align:right;">$${p.precio_venta.toFixed(2)}</td><td style="padding:8px; text-align:right;">$${(p.cantidad*p.precio_venta).toFixed(2)}</td><td class="no-print" style="padding:8px; text-align:center;">${devInput}</td></tr>`; });
+            let gastosHtml = ''; if(v.gastos_adicionales && v.gastos_adicionales.length > 0) { gastosHtml = `<div style="font-size:11px; color:#666; margin-top:10px;"><b>Gastos de Envío/Canal:</b><br>`; v.gastos_adicionales.forEach(g => { gastosHtml += `- ${g.concepto}: $${g.monto.toFixed(2)}<br>`; }); gastosHtml += `</div>`; }
+            html += `</tbody></table><div style="display:flex; justify-content:space-between; align-items:flex-start;"><div style="flex:1; padding-right:15px;"><div style="font-size:12px; background:#f8f9fa; padding:10px; border-radius:4px; border:1px solid #eee;"><b>Comentarios:</b><br>${v.comentario || 'Sin comentarios adicionales.'}</div>${gastosHtml}</div><div style="width:200px; text-align:right; font-size:16px;"><div>Subtotal: <b>$${(v.total/1.16).toFixed(2)}</b></div><div>IVA (16%): <b>$${(v.total - (v.total/1.16)).toFixed(2)}</b></div><div style="font-size:20px; margin-top:5px;">TOTAL: <b style="color:#2ecc71;">$${v.total.toFixed(2)}</b></div></div></div></div>`;
+            html += `<div class="no-print" style="margin-top:15px; display:flex; gap:10px; justify-content:flex-end;"><button class="btn" style="width:auto; background:#3498db;" onclick="imprimirCorte('print-ticket')"><i class="fas fa-receipt"></i> TICKET</button> <button class="btn" style="width:auto; background:#9b59b6;" onclick="imprimirCorte('print-a4')"><i class="fas fa-file-alt"></i> HOJA A4</button>${!v.devuelta_totalmente ? `<button class="btn" style="width:auto; background:#e67e22;" onclick="aplicarDevolucionParcial(${v.id})"><i class="fas fa-undo"></i> APLICAR DEVOLUCIÓN</button>` : ''}</div>`;
+            let modal = document.getElementById('modal-detalle-ticket'); modal.innerHTML = `<div class="modal-pos-box">${html}</div>`; modal.style.display = 'flex';
+        }
+        function aplicarDevolucionParcial(folio) { let v = ventasGlobales.find(x => x.id === folio); if(!v) return; let itemsToReturn = []; v.productos.forEach((p, i) => { let el = document.getElementById(`dev-cant-${i}`); if(el && parseFloat(el.value) > 0) itemsToReturn.push({codigo: p.codigo, cantidad: parseFloat(el.value)}); }); if(itemsToReturn.length === 0) return alert("Indica en las casillas cuántas piezas devolverás de cada artículo."); if(confirm('¿Estas seguro aplicar la devolución "(Producto aplicado a devolución)"?')) { emitOrQueue('procesar_devolucion_parcial', {folio: folio, items: itemsToReturn}); } }
+        socket.on('devolucion_parcial_exitosa', (d) => { alert(`Devolución parcial/total aplicada con éxito al folio #${d.folio}.\nMonto Reembolsado: $${d.reembolso.toFixed(2)}`); document.getElementById('modal-detalle-ticket').style.display = 'none'; });
+
+        function evaluarRangoFechaConsulta() { let val = document.getElementById('filtro-rango-fecha').value; document.getElementById('filtro-fecha-dia').style.display = val === 'dia' ? 'block' : 'none'; document.getElementById('filtro-fecha-mes').style.display = val === 'mes' ? 'block' : 'none'; document.getElementById('filtro-fecha-anio').style.display = val === 'anio' ? 'block' : 'none'; renderConsultas(); renderCotizacionesGuardadas(); renderHistorialCompras(); }
+        function MatchFechaFiltros(fechaObjStr) { let val = document.getElementById('filtro-rango-fecha').value; if(val === 'todas') return true; if(val === 'dia') { let f = document.getElementById('filtro-fecha-dia').value; return !f || fechaObjStr.startsWith(f); } if(val === 'mes') { let f = document.getElementById('filtro-fecha-mes').value; return !f || fechaObjStr.startsWith(f); } if(val === 'anio') { let f = document.getElementById('filtro-fecha-anio').value; return !f || fechaObjStr.startsWith(f); } return true; }
+
+        function renderConsultas() {
+            let lv = document.getElementById('consulta-ventas-ui'); if(!lv) return; lv.innerHTML = ''; let txt = document.getElementById('filtro-texto').value.toLowerCase(); 
+            ventasGlobales.slice().reverse().forEach(v => {
+                let match = (!txt || (v.cliente||'').toLowerCase().includes(txt) || String(v.id).includes(txt)) && MatchFechaFiltros(v.fecha_registro);
+                if(match) {
+                    let badgeD = v.devuelta_totalmente ? '<span style="background:#e74c3c; padding:2px 5px; border-radius:3px; font-size:10px;">Devuelto</span>' : '';
+                    let refTag = v.referencia ? `<br><small style="color:#aaa;">Ref: ${v.referencia}</small>` : ''; let comentTag = v.comentario ? `<br><small style="color:#f39c12;">Comentario: ${v.comentario}</small>` : ''; let procesador = v.procesado_por ? `<br><small style="color:#e74c3c;">Devolución procesada por: ${v.procesado_por}</small>` : '';
+                    lv.innerHTML += `<div style="background:rgba(0,0,0,0.2); padding:10px; border-left:3px solid #2ecc71; margin-bottom:5px; font-size:12px;"><div style="display:flex; justify-content:space-between;"><div><b>Folio: ${v.id}</b> <span>${v.fecha_registro}</span><br>Cliente: <b>${v.cliente}</b> (${v.metodo_pago}) ${badgeD} ${refTag} <br><small>Vendió: ${v.registrado_por}</small> ${procesador} ${comentTag}</div><div style="text-align:right;"><b style="font-size:14px;">$${v.total.toFixed(2)}</b><br><button class="btn" style="background:#3498db; padding:4px 8px; font-size:10px; width:auto; margin-top:5px;" onclick="abrirDetalleTicket(${v.id})">Ver Ticket / Devolución</button></div></div></div>`;
+                }
+            });
+        }
+        function switchConsultaTab(id) { document.querySelectorAll('.consulta-subview').forEach(v => v.classList.remove('active')); document.querySelectorAll('.consulta-tab-btn').forEach(b => b.classList.remove('active')); document.getElementById(id).classList.add('active'); if(id==='view-ventas') document.getElementById('btn-tab-ventas').classList.add('active'); if(id==='view-cotiz-guardadas') document.getElementById('btn-tab-cotiz').classList.add('active'); if(id==='view-compras-hist') document.getElementById('btn-tab-compras').classList.add('active'); }
+        socket.on('actualizar_ventas', v => { ventasGlobales = v; renderConsultas(); if(document.getElementById('pdv-estadisticas').classList.contains('active')) renderGraficasGlobales(); });
+
+        function registrarFondoCaja() { let m = parseFloat(document.getElementById('caja-fondo-monto').value); if(!m) return; emitOrQueue('registrar_movimiento_caja', {tipo: 'Entrada', monto: m, concepto: 'Fondo de Caja (Apertura)', metodo_pago: 'Efectivo'}); document.getElementById('caja-fondo-monto').value = ''; showToast("Éxito", "Fondo de caja registrado."); }
+        function movimientoCaja(tipo) { let m = parseFloat(document.getElementById(tipo === 'Entrada' ? 'caja-in-monto' : 'caja-out-monto').value); let c = document.getElementById(tipo === 'Entrada' ? 'caja-in-concepto' : 'caja-out-concepto').value; if(!m || !c) return showToast("Error", "Faltan datos"); emitOrQueue('registrar_movimiento_caja', {tipo: tipo, monto: m, concepto: c, metodo_pago: 'Efectivo'}); document.getElementById(tipo === 'Entrada' ? 'caja-in-monto' : 'caja-out-monto').value = ''; document.getElementById(tipo === 'Entrada' ? 'caja-in-concepto' : 'caja-out-concepto').value = ''; }
+        function calcularTotalCaja() { let fFecha = document.getElementById('caja-filtro-fecha').value; let fTipo = document.getElementById('caja-filtro-tipo').value; let fMet = document.getElementById('caja-filtro-metodo').value; let total = 0; let lista = document.getElementById('lista-movimientos-caja'); if(!lista) return; lista.innerHTML = ''; pdvCaja.slice().reverse().forEach(m => { let mFec = m.fecha_hora.split(' ')[0]; if(fFecha && mFec !== fFecha) return; if(fTipo === 'Entrada' && (m.tipo !== 'Entrada' || m.concepto.includes('Venta Folio'))) return; if(fTipo === 'Salida' && m.tipo !== 'Salida') return; if(fTipo === 'Venta' && !m.concepto.includes('Venta Folio')) return; if(fMet !== 'Todos' && m.metodo_pago !== fMet) return; if(m.tipo === 'Entrada') total += m.monto; else if(m.tipo === 'Salida') total -= m.monto; else if(m.tipo === 'Corte') total = 0; let col = m.tipo === 'Entrada' ? '#2ecc71' : (m.tipo === 'Salida' ? '#e74c3c' : '#f1c40f'); lista.innerHTML += `<div style="background:rgba(0,0,0,0.25); border-left:4px solid ${col}; padding:10px; margin-bottom:5px; font-size:12px; border-radius:4px;"><span style="float:right; font-weight:bold; color:${col}">$${m.monto.toFixed(2)}</span><b>${m.tipo}</b> - ${m.concepto} <br> <small>${m.fecha_hora}</small></div>`; }); document.getElementById('caja-total-actual').innerText = "$" + Math.max(0, total).toFixed(2); }
+        function realizarCorte() { let tEfectivo = 0; let tTarjeta = 0; let tTrans = 0; let tCheque = 0; let tOtro = 0; let tSalidas = 0; let tFondo = 0; let indexUltimoCorte = pdvCaja.map(e => e.tipo).lastIndexOf('Corte'); let arrayCorte = indexUltimoCorte === -1 ? pdvCaja : pdvCaja.slice(indexUltimoCorte + 1); arrayCorte.forEach(m => { if(m.tipo === 'Entrada') { if(m.concepto.includes('Fondo de Caja')) tFondo += m.monto; else if(m.metodo_pago === 'Efectivo') tEfectivo += m.monto; else if(m.metodo_pago === 'Tarjeta') tTarjeta += m.monto; else if(m.metodo_pago === 'Transferencia') tTrans += m.monto; else if(m.metodo_pago === 'Cheque') tCheque += m.monto; else tOtro += m.monto; } else if(m.tipo === 'Salida') { tSalidas += m.monto; } }); let fisicoEsperado = (tEfectivo + tFondo) - tSalidas; let html = `<tr><td colspan="2" style="background:#eee; text-align:center; font-weight:bold;">INGRESOS POR MÉTODO</td></tr><tr><td>Fondo de Caja (Apertura)</td><td style="text-align:right;">$${tFondo.toFixed(2)}</td></tr><tr><td>Efectivo (Ventas y Abonos)</td><td style="text-align:right;">$${tEfectivo.toFixed(2)}</td></tr><tr><td>Tarjetas</td><td style="text-align:right;">$${tTarjeta.toFixed(2)}</td></tr><tr><td>Transferencias</td><td style="text-align:right;">$${tTrans.toFixed(2)}</td></tr><tr><td>Cheques</td><td style="text-align:right;">$${tCheque.toFixed(2)}</td></tr><tr><td>Otros</td><td style="text-align:right;">$${tOtro.toFixed(2)}</td></tr><tr><td colspan="2" style="background:#eee; text-align:center; font-weight:bold;">EGRESOS (SALIDAS EFECTIVO)</td></tr><tr><td>Gastos, Retiros y Devoluciones</td><td style="text-align:right; color:red;">-$${tSalidas.toFixed(2)}</td></tr><tr><td colspan="2" style="background:#333; color:white; text-align:center; font-weight:bold; font-size:16px;">CAJA FÍSICA ESPERADA: $${fisicoEsperado.toFixed(2)}</td></tr>`; document.getElementById('corte-fecha').innerText = new Date().toLocaleString(); document.getElementById('corte-desglose-ui').innerHTML = html; document.getElementById('modal-corte-print').style.display = 'flex'; }
+        function imprimirCorte(tipo) { document.body.className = tipo; window.print(); document.body.className = ''; let fisico = document.getElementById('corte-desglose-ui').innerText.split('ESPERADA: $')[1] || 0; if(confirm('¿Deseas guardar este corte y reiniciar los contadores de la caja a $0.00?')) { emitOrQueue('registrar_movimiento_caja', {tipo: 'Corte', monto: parseFloat(fisico), concepto: 'Corte Impreso', metodo_pago: 'Efectivo'}); document.getElementById('modal-corte-print').style.display = 'none'; } }
+        socket.on('actualizar_caja', c => { pdvCaja = c; if(document.getElementById('pdv-caja').classList.contains('active')) calcularTotalCaja(); });
+
+        function renderGraficasGlobales() {
+            let modo = document.getElementById('stats-modo').value; let dataList = [];
+            if(modo === 'ventas_locales') dataList = ventasGlobales.filter(v => v.origen === 'Local');
+            else if(modo === 'ventas_linea') dataList = ventasGlobales.filter(v => v.origen === 'Linea');
+            else dataList = pdvCompras;
+
+            let pTime = document.getElementById('filtro-tiempo-stats').value; let formatLen = pTime === 'dia' ? 10 : (pTime === 'mes' ? 7 : 4);
+            let hoyStr = new Date().toISOString().substring(0, 10); let mesStr = new Date().toISOString().substring(0, 7); let anoStr = new Date().toISOString().substring(0, 4);
+
+            let sumHoy = 0, sumMes = 0, sumAno = 0, cValidas = 0, tValidas = 0, cCanc = 0, tCanceladas = 0, utilidad = 0;
+            let metodos = {}; let diasAgrupados = {};
+
+            dataList.forEach(item => {
+                let fechaArr = item.fecha_registro.split(' '); let fechaDia = fechaArr[0]; let horaStr = fechaArr[1].split(':')[0]; let ampm = fechaArr[2];
+                let hora = parseInt(horaStr); if(ampm === 'PM' && hora !== 12) hora += 12; if(ampm === 'AM' && hora === 12) hora = 0; let horaFinal = (hora < 10 ? '0' : '') + hora;
+                let isCancelled = (modo === 'compras') ? (item.estado === 'Cancelada') : item.devuelta_totalmente; let total = parseFloat(item.total) || 0;
+
+                if (!isCancelled) {
+                    if(fechaDia === hoyStr) sumHoy += total; if(fechaDia.startsWith(mesStr)) sumMes += total; if(fechaDia.startsWith(anoStr)) sumAno += total;
+                    cValidas++; tValidas += total;
+                    if(modo !== 'compras') { let cogs = 0; if(item.productos) item.productos.forEach(p => cogs += (p.cantidad * p.precio_compra)); let gastos = 0; if(item.gastos_adicionales) item.gastos_adicionales.forEach(g => gastos += g.monto); utilidad += (total - cogs - gastos); }
+                    let m = item.metodo_pago || 'Efectivo'; if(!metodos[m]) metodos[m] = 0; metodos[m] += total;
+                    if(!diasAgrupados[fechaDia]) diasAgrupados[fechaDia] = {}; if(!diasAgrupados[fechaDia][horaFinal]) diasAgrupados[fechaDia][horaFinal] = 0; diasAgrupados[fechaDia][horaFinal] += total;
+                } else { cCanc++; tCanceladas += total; }
+            });
+
+            document.getElementById('lbl-stat-hoy').innerText = hoyStr; document.getElementById('stat-hoy-val').innerText = "$" + sumHoy.toFixed(2);
+            document.getElementById('lbl-stat-mes').innerText = mesStr; document.getElementById('stat-mes-val').innerText = "$" + sumMes.toFixed(2);
+            document.getElementById('lbl-stat-ano').innerText = anoStr; document.getElementById('stat-ano-val').innerText = "$" + sumAno.toFixed(2);
+            document.getElementById('lbl-kpi-1').innerText = (modo === 'compras') ? '# Compras' : '# Ventas'; document.getElementById('kpi-1-val').innerText = `${cValidas} ($${tValidas.toFixed(2)})`;
+            document.getElementById('lbl-kpi-2').innerText = (modo === 'compras') ? '# Comp. Canceladas' : '# Canceladas'; document.getElementById('kpi-2-val').innerText = `${cCanc} ($${tCanceladas.toFixed(2)})`;
+            
+            if (modo === 'compras') { document.getElementById('lbl-kpi-3').innerText = 'Compra Promedio'; document.getElementById('kpi-3-val').innerText = "$" + (cValidas > 0 ? (tValidas/cValidas) : 0).toFixed(2); document.getElementById('lbl-kpi-4').innerText = 'Impuestos Prom.'; document.getElementById('kpi-4-val').innerText = "N/A"; } 
+            else { document.getElementById('lbl-kpi-3').innerText = 'Utilidad Neta'; document.getElementById('kpi-3-val').innerText = "$" + utilidad.toFixed(2); document.getElementById('lbl-kpi-4').innerText = 'Ticket Promedio'; document.getElementById('kpi-4-val').innerText = "$" + (cValidas > 0 ? (tValidas/cValidas) : 0).toFixed(2); }
+
+            let sortedDays = Object.keys(diasAgrupados).sort().slice(-3); let lineLabels = ["00","01","02","03","04","05","06","07","08","09","10","11","12","13","14","15","16","17","18","19","20","21","22","23"];
+            let datasetsLine = []; let colors = ['#9b59b6', '#e67e22', '#3498db'];
+            sortedDays.forEach((dia, idx) => { let dataArr = []; let acumulado = 0; lineLabels.forEach(h => { acumulado += (diasAgrupados[dia][h] || 0); dataArr.push(acumulado); }); datasetsLine.push({ label: dia, data: dataArr, borderColor: colors[idx % 3], backgroundColor: 'transparent', tension: 0.1, borderWidth: 2, pointRadius: 2 }); });
+
+            if(statsLineChartObj) statsLineChartObj.destroy();
+            statsLineChartObj = new Chart(document.getElementById('statsLineChart'), { type: 'line', data: { labels: lineLabels.map(l => l+":00"), datasets: datasetsLine }, options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { labels: { color: '#fff' } } }, scales: { y: { ticks: { color: '#aaa' } }, x: { ticks: { color: '#aaa' } } } } });
+
+            if(statsPieChartObj) statsPieChartObj.destroy();
+            statsPieChartObj = new Chart(document.getElementById('statsPieChart'), { type: document.getElementById('filtro-tipo-chart').value, data: { labels: Object.keys(metodos), datasets: [{ data: Object.values(metodos), backgroundColor: ['#3498db', '#f1c40f', '#e67e22', '#9b59b6', '#2ecc71', '#e74c3c'], borderWidth: 0 }] }, options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'right', labels: { color: '#fff', boxWidth:12 } } } } });
+        }
+        
+        function agregarFilaImpuestoCot() { let c = document.getElementById('rap-cot-impuestos-caja'); let d = document.createElement('div'); d.className = 'form-row fila-imp-cot'; d.style.marginBottom = '5px'; d.innerHTML = `<select class="imp-tipo" style="flex:1; margin:0;"><option value="IVA">IVA</option><option value="IEPS">IEPS</option><option value="Otro">Otro</option></select><input type="number" class="imp-val" placeholder="%" value="16" style="flex:1; margin:0;" oninput="calcularTotalRapCot()"><button class="btn" style="width:auto; background:#e74c3c; margin:0;" onclick="this.parentElement.remove(); calcularTotalRapCot();"><i class="fas fa-times"></i></button>`; c.appendChild(d); }
+        function calcularTotalRapCot() { let costo = parseFloat(document.getElementById('rap-cot-costo').value)||0; let totalImps = 0; document.querySelectorAll('.fila-imp-cot').forEach(r => { totalImps += parseFloat(r.querySelector('.imp-val').value)||0; }); document.getElementById('rap-cot-precio').value = (costo * (1 + (totalImps/100))).toFixed(2); }
+        function agregarRápidoCot() { let nom = document.getElementById('rap-cot-nombre').value; let pr = parseFloat(document.getElementById('rap-cot-precio').value); let cn = parseFloat(document.getElementById('rap-cot-cant').value)||1; if(!nom || !pr) return alert("Faltan datos."); carritoCotizacion.push({ descripcion: nom, cantidad: cn, precio_venta: pr }); renderCarritoCot(); document.getElementById('modal-producto-rapido-cot').style.display='none'; document.getElementById('rap-cot-nombre').value=''; document.getElementById('rap-cot-costo').value=''; document.getElementById('rap-cot-precio').value=''; document.getElementById('rap-cot-cant').value='1'; }
+        
+        function agregarAlCarritoCot() { let cod = document.getElementById('cot-codigo').value; let cant = parseFloat(document.getElementById('cot-cant').value) || 1; if(!cod) return; let item = pdvInventario.find(i => (i.codigos||[i.codigo]).some(c=>c.toLowerCase()===cod.toLowerCase()) || i.descripcion.toLowerCase().includes(cod.toLowerCase())); let desc = item ? item.descripcion : cod; let precio = item ? (item.precios_con_impuesto?item.precios_con_impuesto[0]:item.precio_1) : parseFloat(prompt("Defina precio unitario:")); if(isNaN(precio)) return; carritoCotizacion.push({ descripcion: desc, cantidad: cant, precio_venta: precio }); renderCarritoCot(); document.getElementById('cot-codigo').value = ''; document.getElementById('cot-cant').value = '1'; }
+        function renderCarritoCot() { let body = document.getElementById('lista-carrito-cot'); body.innerHTML = ''; let total = 0; carritoCotizacion.forEach((p, i) => { let sub = p.cantidad * p.precio_venta; total += sub; body.innerHTML += `<tr><td>${p.descripcion}</td><td>${p.cantidad}</td><td>$${p.precio_venta.toFixed(2)}</td><td>$${sub.toFixed(2)}</td><td class="no-print"><button class="btn" style="background:#e74c3c; padding:4px 8px;" onclick="carritoCotizacion.splice(${i},1); renderCarritoCot();"><i class="fas fa-trash"></i></button></td></tr>`; }); document.querySelectorAll('#cot-total-ui').forEach(el => el.innerText = "$" + total.toFixed(2)); }
+        function guardarCotizacionBD() { if(carritoCotizacion.length === 0) return alert("Cotización vacía."); let cli = document.getElementById('cot-cliente-guardar').value; let vig = document.getElementById('cot-vigencia').value; let tot = parseFloat(document.getElementById('cot-total-ui').innerText.replace('$','')); emitOrQueue('guardar_cotizacion', { cliente: cli, vigencia: vig, productos: carritoCotizacion, total: tot }); carritoCotizacion = []; renderCarritoCot(); document.getElementById('cot-vigencia').value = ''; showToast("Éxito", "Cotización Guardada."); }
+        
+        function renderCotizacionesGuardadas() {
+            let lv = document.getElementById('consulta-cotizaciones-ui'); if(!lv) return; lv.innerHTML = ''; let txt = document.getElementById('filtro-texto').value.toLowerCase(); 
+            cotizacionesGlobales.slice().reverse().forEach(c => {
+                let match = (!txt || (c.cliente||'').toLowerCase().includes(txt) || String(c.id).includes(txt)) && MatchFechaFiltros(c.fecha_registro);
+                if(match) {
+                    let eColor = c.estado === 'Vendida' ? '#2ecc71' : (c.estado === 'Cancelada' ? '#e74c3c' : '#f1c40f');
+                    let vigTag = c.vigencia ? `<br><small style="color:#aaa;">Vigencia: ${c.vigencia}</small>` : '';
+                    let actionBtn = c.estado === 'Pendiente' ? `<button class="btn" style="background:#3498db; width:auto; padding:4px 8px; font-size:10px; margin-top:5px;" onclick="convertirCotizacionAVenta(${c.id})">Pasar a Venta</button> <button class="btn" style="background:#e74c3c; width:auto; padding:4px 8px; font-size:10px; margin-top:5px;" onclick="emitOrQueue('cambiar_estado_cotizacion', {id: ${c.id}, estado: 'Cancelada'})">Cancelar</button>` : '';
+                    lv.innerHTML += `<div style="background:rgba(0,0,0,0.2); padding:10px; border-left:3px solid ${eColor}; margin-bottom:5px; font-size:12px;">
+                        <div style="display:flex; justify-content:space-between;"><b>Cotización #${c.id}</b> <span>${c.fecha_registro}</span></div>
+                        Para: <b>${c.cliente}</b> ${vigTag} <br><small>Cotizó: ${c.registrado_por}</small><br>
+                        Total: <b style="color:${eColor};">$${c.total.toFixed(2)}</b> <span style="background:${eColor}; color:#000; padding:2px 5px; border-radius:4px; font-size:9px;">${c.estado.toUpperCase()}</span>
+                        <div style="text-align:right;">${actionBtn}</div>
+                    </div>`;
+                }
+            });
+            let selCot = document.getElementById('cot-cliente-guardar'); if(selCot) { selCot.innerHTML = '<option value="Público General">Público General</option>'; pdvClientes.forEach(cl => selCot.innerHTML += `<option value="${cl.nombre}">${cl.nombre}</option>`); }
+        }
+        function convertirCotizacionAVenta(id) { let cot = cotizacionesGlobales.find(c => c.id === id); if(!cot) return; carritoVenta = JSON.parse(JSON.stringify(cot.productos)); clienteActual = cot.cliente; document.getElementById('lbl-cliente-actual').innerText = clienteActual; switchPDV('pdv-ventas'); renderCarrito(); emitOrQueue('cambiar_estado_cotizacion', {id: id, estado: 'Vendida'}); showToast("Cotización", "Pasada a Ventas. Completa el cobro."); }
+        socket.on('actualizar_cotizaciones', (cots) => { cotizacionesGlobales = cots; renderCotizacionesGuardadas(); });
+
+        function evaluarEstadoCompra() { let e = document.getElementById('compra-estado').value; document.getElementById('caja-metodo-compra').style.display = e === 'Pagada' ? 'block' : 'none'; }
+        function buscarProdCompra() {
+            let resCaja = document.getElementById('compra-res-busqueda'); resCaja.innerHTML = ''; let b = document.getElementById('compra-buscador').value.toLowerCase(); if(!b) return;
+            pdvInventario.forEach(p => {
+                if((p.codigos||[p.codigo]).some(c=>c.toLowerCase().includes(b)) || p.descripcion.toLowerCase().includes(b) || (p.caracteristicas||'').toLowerCase().includes(b)) {
+                    resCaja.innerHTML += `<div style="padding:10px; border-bottom:1px solid #333; cursor:pointer;" onclick="seleccionarProdCompra('${p.codigo}', '${p.descripcion}', ${p.costo_neto})"><b>${p.codigo}</b> - ${p.descripcion} <br><small style="color:#e67e22;">Costo actual: $${p.costo_neto.toFixed(2)}</small></div>`;
+                }
+            });
+        }
+        function seleccionarProdCompra(cod, desc, costo) { document.getElementById('compra-prod-cod').value = cod; document.getElementById('compra-prod-desc').value = desc; document.getElementById('compra-prod-pcompra').value = costo; document.getElementById('compra-res-busqueda').innerHTML = ''; document.getElementById('compra-buscador').value = ''; document.getElementById('compra-prod-cant').focus(); }
+        
+        function actualizarTotalCompraUI() { let sub = 0; carritoCompra.forEach(p => sub += (p.cantidad * p.precio_compra)); document.getElementById('compra-subtotal-ui').innerText = "$" + sub.toFixed(2); let imp = parseFloat(document.getElementById('compra-impuestos-manual').value) || 0; document.getElementById('compra-total-ui').innerText = "$" + (sub + imp).toFixed(2); }
+        function agregarACompra() { let cod = document.getElementById('compra-prod-cod').value; let desc = document.getElementById('compra-prod-desc').value; let cant = parseFloat(document.getElementById('compra-prod-cant').value); let pc = parseFloat(document.getElementById('compra-prod-pcompra').value); if(!cod || !desc || !cant || !pc) return alert("Faltan parámetros."); carritoCompra.push({codigo: cod, descripcion: desc, cantidad: cant, precio_compra: pc}); renderCompra(); document.getElementById('compra-prod-cod').value = ''; document.getElementById('compra-prod-desc').value = ''; document.getElementById('compra-prod-cant').value = ''; document.getElementById('compra-prod-pcompra').value = ''; }
+        function renderCompra() { let body = document.getElementById('lista-compra-act'); body.innerHTML = ''; carritoCompra.forEach((p, i) => { let sub = p.cantidad * p.precio_compra; body.innerHTML += `<tr><td>${p.codigo}</td><td>${p.descripcion}</td><td>${p.cantidad}</td><td>$${p.precio_compra.toFixed(2)}</td><td>$${sub.toFixed(2)}</td><td><button class="btn" style="background:#e74c3c; padding:4px 8px;" onclick="carritoCompra.splice(${i},1); renderCompra();"><i class="fas fa-trash"></i></button></td></tr>`; }); actualizarTotalCompraUI(); }
+        
+        function procesarCompra() { 
+            if(carritoCompra.length === 0) return alert("Inserte productos."); 
+            let prov = document.getElementById('compra-proveedor').value; if(!prov) return alert("Proveedor requerido."); 
+            let data = { 
+                proveedor: prov, folio_factura: document.getElementById('compra-folio').value, fecha_factura: document.getElementById('compra-fecha-fact').value, fecha_entrega: document.getElementById('compra-fecha-ent').value, 
+                estado: document.getElementById('compra-estado').value, fecha_pago: document.getElementById('compra-fecha-pago').value, metodo_pago: document.getElementById('compra-metodo').value, 
+                productos: carritoCompra, total: parseFloat(document.getElementById('compra-total-ui').innerText.replace('$','')) 
+            }; 
+            emitOrQueue('registrar_compra_pdv', data); carritoCompra = []; document.getElementById('compra-impuestos-manual').value = 0; renderCompra(); showToast("Éxito", "Compra guardada."); 
+        }
+
+        function renderHistorialCompras() {
+            let lv = document.getElementById('consulta-compras-ui'); if(!lv) return; lv.innerHTML = ''; let txt = document.getElementById('filtro-texto').value.toLowerCase(); 
+            pdvCompras.slice().reverse().forEach(c => {
+                let textMatch = !txt || c.proveedor.toLowerCase().includes(txt) || String(c.id).includes(txt) || (c.folio_factura||'').toLowerCase().includes(txt) || c.productos.some(p => p.descripcion.toLowerCase().includes(txt) || p.codigo.toLowerCase().includes(txt));
+                let match = textMatch && MatchFechaFiltros(c.fecha_registro);
+                if(match) {
+                    let col = c.estado === 'Pagada' ? '#2ecc71' : '#e74c3c';
+                    let folTag = c.folio_factura ? `<br><small style="color:#aaa;">Fac: ${c.folio_factura} | F. Ent: ${c.fecha_entrega}</small>` : '';
+                    lv.innerHTML += `<div style="background:rgba(0,0,0,0.2); padding:10px; border-left:3px solid ${col}; margin-bottom:5px; font-size:12px;">
+                        <div style="display:flex; justify-content:space-between;"><b>Compra #${c.id}</b> <span>${c.fecha_registro}</span></div>
+                        Prov: <b>${c.proveedor}</b> ${folTag} <br><small>Compró: ${c.registrado_por}</small><br>
+                        Total: <b style="color:${col};">$${c.total.toFixed(2)}</b> <span style="background:${col}; color:#000; padding:2px 5px; border-radius:4px; font-size:9px;">${c.estado.toUpperCase()}</span>
+                    </div>`;
+                }
+            });
+        }
+        socket.on('actualizar_compras', c => { pdvCompras = c; renderConsultas(); renderHistorialCompras(); if(document.getElementById('pdv-estadisticas').classList.contains('active')) renderGraficasGlobales(); });
+    </script>
+</body>
+</html>

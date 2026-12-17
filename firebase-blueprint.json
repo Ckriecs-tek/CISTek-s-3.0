@@ -1,0 +1,100 @@
+{
+  "entities": {
+    "CompanyCloud": {
+      "title": "CompanyCloud",
+      "description": "Empresa registrada en CISTek ERP con vigencia de suscripción y propietario Google.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nombre": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "correo": { "type": "string", "format": "email", "maxLength": 160 },
+        "rfc": { "type": "string", "maxLength": 32 },
+        "almacenaje": { "type": "number" },
+        "vencimiento": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "status": { "type": "string", "enum": ["activo", "inactivo"] },
+        "plan": { "type": "string", "maxLength": 60 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "nombre", "correo", "vencimiento", "status", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "CompanyMember": {
+      "title": "CompanyMember",
+      "description": "Vínculo entre usuario Firebase Google Auth y su empresa dentro de CISTek ERP.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "companyId": { "type": "string", "minLength": 2, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["creador", "admin", "usuario/ventas", "user"] },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "companyId", "username", "email", "role", "active", "createdAt", "updatedAt"]
+    },
+    "CloudTransaction": {
+      "title": "CloudTransaction",
+      "description": "Transacción operativa (venta POS, movimiento de caja, abono, compra o cotización) sincronizada en la nube.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string", "minLength": 2, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientTxId": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["sale", "cash", "payment", "purchase", "quote", "alert"] },
+        "folio": { "type": "string", "maxLength": 64 },
+        "cliente": { "type": "string", "maxLength": 140 },
+        "metodoPago": { "type": "string", "maxLength": 40 },
+        "total": { "type": "number" },
+        "concepto": { "type": "string", "maxLength": 240 },
+        "registradoPor": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "status": { "type": "string", "enum": ["synced", "pending"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "ownerUid", "clientTxId", "kind", "total", "registradoPor", "status", "createdAt", "updatedAt"]
+    },
+    "CatalogCloudItem": {
+      "title": "CatalogCloudItem",
+      "description": "Artículo de catálogo sincronizado en la nube para respaldo y consulta multi-dispositivo.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string", "minLength": 2, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "codigo": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "descripcion": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "departamento": { "type": "string", "maxLength": 80 },
+        "categoria": { "type": "string", "maxLength": 80 },
+        "precio1": { "type": "number" },
+        "stock": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["companyId", "ownerUid", "codigo", "descripcion", "precio1", "stock", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/companies/{companyId}": {
+      "schema": { "$ref": "#/entities/CompanyCloud" },
+      "description": "Empresas registradas con control de vigencia y suscripción administrado por ckriecss@gmail.com"
+    },
+    "/companies/{companyId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/CompanyMember" },
+      "description": "Membresía de usuarios Google vinculados a la empresa"
+    },
+    "/companies/{companyId}/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/CloudTransaction" },
+      "description": "Movimientos POS, caja, abonos, cotizaciones y compras sincronizados"
+    },
+    "/companies/{companyId}/catalog/{itemId}": {
+      "schema": { "$ref": "#/entities/CatalogCloudItem" },
+      "description": "Catálogo de productos respaldado en Google Cloud Firestore"
+    },
+    "/users/{userId}/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/CloudTransaction" },
+      "description": "Respaldo personal en la nube de movimientos generados por empleados con cuenta Google"
+    }
+  }
+}

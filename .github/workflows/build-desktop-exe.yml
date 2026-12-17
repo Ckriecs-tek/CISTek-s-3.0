@@ -1,0 +1,57 @@
+name: Build Windows EXE (Desktop)
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-exe:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Install project dependencies
+        shell: bash
+        run: |
+          rm -f bun.lock bun.lockb
+          npm install --legacy-peer-deps
+
+      - name: Build Frontend (Vite)
+        run: npm run build
+
+      - name: Bundle Backend Server (esbuild)
+        shell: bash
+        run: |
+          npm run build:server
+          node --check dist-server/server.cjs
+
+      - name: Install Electron and electron-builder (pinned)
+        run: npm install --no-save --legacy-peer-deps electron@36.9.5 electron-builder@26.18.1
+
+      - name: Package Windows EXE (NSIS & Portable)
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          ELECTRON_BUILDER_ALLOW_UNRESOLVED_DEPENDENCIES: 'true'
+          DEBUG: electron-builder
+        run: npx electron-builder --config electron-builder.yml --win --x64 --publish never -c.electronVersion=36.9.5
+
+      - name: List generated Windows installers
+        shell: bash
+        run: ls -lh release/*.exe
+
+      - name: Upload Windows EXE Artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: CISTek-ERP-Windows-EXE
+          path: release/*.exe
+          if-no-files-found: error

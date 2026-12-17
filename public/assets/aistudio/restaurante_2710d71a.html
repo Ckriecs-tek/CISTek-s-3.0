@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Módulo Restaurante - CISTek</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    <style>
+        :root { --bg-body: {{ sys.color_bg | default('#0b0f19') }}; --bg-card: {{ sys.color_panel | default('#1f2937') }}; --accent: #e74c3c; --border: rgba(255,255,255,0.08); --sys-font: 'Segoe UI', sans-serif;}
+        body { background: var(--bg-body); color: #f3f4f6; font-family: var(--sys-font); margin: 0; padding: 15px; height: 100vh; box-sizing: border-box; overflow: hidden; display:flex; flex-direction:column;}
+        .card { background: var(--bg-card); border-radius: 12px; border: 1px solid var(--border); padding: 15px; }
+        input, select, textarea { width: 100%; padding: 10px; border-radius: 8px; background: rgba(0,0,0,0.5); border: 1px solid #444; color: white; box-sizing: border-box; margin-bottom: 5px;}
+        .btn { padding: 10px; border-radius: 8px; border: none; font-weight: bold; cursor: pointer; background: var(--accent); color: white; transition: 0.2s; width: 100%;}
+        .btn:hover { filter: brightness(1.1); }
+        ::-webkit-scrollbar { width: 6px; } ::-webkit-scrollbar-thumb { background: #555; border-radius: 10px; } ::-webkit-scrollbar-thumb:hover { background: var(--accent); }
+        
+        .top-nav { display: flex; gap: 10px; margin-bottom: 15px; }
+        .top-nav button { flex: 1; padding: 15px; font-size: 16px; border-radius: 12px; background: rgba(0,0,0,0.3); color: #aaa; border:none;}
+        .top-nav button.active { background: var(--accent); color: white; }
+
+        .layout-meseros { display: flex; gap: 15px; flex: 1; overflow: hidden; }
+        
+        .mesas-panel { width: 250px; background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; padding: 15px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; flex-shrink: 0; }
+        .mesa-btn { background: rgba(255,255,255,0.05); border: 1px solid #555; padding: 15px; border-radius: 8px; text-align: left; cursor: pointer; color: white; transition: 0.2s; position:relative;}
+        .mesa-btn:hover { border-color: var(--accent); }
+        .mesa-btn.active { background: rgba(231, 76, 60, 0.2); border-color: var(--accent); }
+        .mesa-total { position:absolute; right:15px; top:15px; font-weight:bold; color:#2ecc71;}
+
+        .menu-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 15px; overflow-y: auto; padding-right: 5px; flex: 1; }
+        .menu-item { background: rgba(0,0,0,0.2); border: 1px solid var(--border); border-radius: 12px; padding: 10px; text-align: center; cursor: pointer; transition: 0.2s; display:flex; flex-direction:column;}
+        .menu-item:hover { border-color: var(--accent); transform: translateY(-3px); }
+        .menu-img { width: 100%; height: 100px; object-fit: cover; border-radius: 8px; margin-bottom: 10px; background: #111; display:flex; justify-content:center; align-items:center;}
+        .menu-cat-btn { padding: 8px 15px; border-radius: 20px; background: rgba(255,255,255,0.05); color: #aaa; cursor: pointer; white-space: nowrap; border: 1px solid var(--border); }
+        .menu-cat-btn.active { background: var(--accent); color: white; border-color: var(--accent); }
+
+        .comanda-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; margin-bottom: 15px; padding-right:5px;}
+        .comanda-item { background: rgba(0,0,0,0.3); padding: 10px; border-radius: 8px; border-left: 3px solid var(--accent); }
+
+        .kitchen-layout { display: flex; gap: 15px; flex: 1; overflow: hidden; }
+        .k-column { flex: 1; display: flex; flex-direction: column; background: rgba(0,0,0,0.2); border-radius: 12px; padding: 10px; }
+        .k-header { text-align: center; font-weight: bold; padding: 10px; margin-bottom: 10px; border-radius: 8px; color: white; }
+        .k-cards { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding-right:5px;}
+        .k-card { background: var(--bg-card); padding: 15px; border-radius: 8px; border: 1px solid var(--border); position: relative;}
+
+        .modal-pos { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); display: none; justify-content: center; align-items: center; z-index: 4000; }
+        .modal-pos-box { background: var(--bg-card); padding: 25px; border-radius: 12px; width: 550px; max-width: 95%; border: 1px solid var(--accent); max-height: 90vh; overflow-y: auto;}
+        
+        .menu-dia-card { background: linear-gradient(135deg, #e74c3c 0%, #c0392b 100%); padding: 15px; border-radius: 12px; margin-bottom: 15px; color: white; cursor:pointer; box-shadow: 0 4px 10px rgba(0,0,0,0.3); transition:0.2s;}
+        .menu-dia-card:hover { transform: scale(1.02); }
+
+        /* VISTA MENÚ DIGITAL (TABLET) */
+        #view-tablet-menu { position: absolute; top:0; left:0; width:100%; height:100%; background: var(--bg-body); z-index:5000; display:flex; flex-direction:column; padding:20px; box-sizing:border-box;}
+        #video-camara { width:100%; border-radius:12px; display:none; }
+
+        @media print {
+            body * { visibility: hidden; }
+            #print-cuenta-area, #print-cuenta-area * { visibility: visible; }
+            #print-cuenta-area { position: absolute; left: 0; top: 0; width: 80mm; height: auto; background: white !important; color: black !important; font-size: 12px !important; margin: 0; padding: 10px; }
+            .no-print { display: none !important; }
+        }
+    </style>
+</head>
+<body>
+    <div class="top-nav no-print">
+        <button id="btn-view-meseros" class="active" onclick="switchView('meseros')"><i class="fas fa-concierge-bell"></i> Tomar Pedidos (Meseros)</button>
+        <button id="btn-view-cocina" onclick="switchView('cocina')"><i class="fas fa-fire-burner"></i> Panel de Cocina (Chefs)</button>
+        <button id="btn-view-tablet" onclick="activarMenuDigital()" style="background:#9b59b6; color:white;"><i class="fas fa-tablet-alt"></i> Modo Menú Digital (Tableta)</button>
+    </div>
+
+    <div id="view-meseros" class="layout-meseros no-print">
+        
+        <div class="mesas-panel">
+            <button class="btn" style="background:#2ecc71; margin-bottom:15px;" onclick="document.getElementById('modal-nueva-mesa').style.display='flex'"><i class="fas fa-plus"></i> Abrir Nueva Mesa</button>
+            <div id="lista-mesas-ui"></div>
+        </div>
+
+        <div class="card" style="flex:2; display:flex; flex-direction:column; padding:15px; opacity:0.5; pointer-events:none; transition:0.3s;" id="panel-catalogo">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+                <div style="display:flex; gap:10px; margin-bottom:15px; overflow-x:auto; padding-bottom:5px;" id="cat-filtros"></div>
+                <div style="display:flex; gap:5px;">
+                    <button class="btn" style="width:auto; padding:5px 15px; font-size:11px; margin-bottom:15px; background:#e67e22;" onclick="document.getElementById('modal-platillo-rapido').style.display='flex'"><i class="fas fa-bolt"></i> Extra / Rápido</button>
+                    {% if role.lower() in ['admin', 'creador'] %}
+                    <button class="btn" style="width:auto; padding:5px 15px; font-size:11px; margin-bottom:15px; background:#f39c12;" onclick="document.getElementById('modal-menu-dia').style.display='flex'"><i class="fas fa-edit"></i> Config. Menú Día</button>
+                    {% endif %}
+                </div>
+            </div>
+            
+            <div id="menu-dia-ui"></div>
+
+            <div class="menu-grid" id="menu-grid-ui"></div>
+        </div>
+
+        <div class="card" style="flex:1; display:flex; flex-direction:column; opacity:0.5; pointer-events:none; transition:0.3s;" id="panel-comanda">
+            <h3 style="margin-top:0; color:var(--accent); text-align:center;"><i class="fas fa-receipt"></i> <span id="lbl-mesa-activa">Selecciona una mesa</span></h3>
+            <div class="comanda-list" id="comanda-list-ui"></div>
+            <div style="text-align:right; font-size:24px; font-weight:bold; margin-bottom:15px;">Total: <span id="comanda-total-ui" style="color:#2ecc71;">$0.00</span></div>
+            <div style="display:flex; gap:5px;">
+                <button class="btn" style="padding:15px; font-size:14px; flex:1;" onclick="enviarComanda()"><i class="fas fa-fire"></i> COCINAR</button>
+                <button class="btn" style="padding:15px; font-size:14px; flex:1; background:#f1c40f; color:#000;" onclick="imprimirCuentaMesa()"><i class="fas fa-print"></i> CUENTA</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="view-cocina" class="kitchen-layout no-print" style="display:none;">
+        <div class="k-column">
+            <div class="k-header" style="background:#e74c3c;"><i class="fas fa-inbox"></i> RECEPCIÓN</div>
+            <div class="k-cards" id="cocina-recepcion"></div>
+        </div>
+        <div class="k-column">
+            <div class="k-header" style="background:#f39c12;"><i class="fas fa-fire"></i> EN PREPARACIÓN</div>
+            <div class="k-cards" id="cocina-preparacion"></div>
+        </div>
+        <div class="k-column">
+            <div class="k-header" style="background:#2ecc71;"><i class="fas fa-check-double"></i> FINALIZADO</div>
+            <div class="k-cards" id="cocina-finalizado"></div>
+        </div>
+        <div class="k-column" style="background:rgba(52, 152, 219, 0.1); border:1px solid #3498db;">
+            <div class="k-header" style="background:#3498db;"><i class="fas fa-concierge-bell"></i> LISTO PARA ENTREGAR</div>
+            <div class="k-cards" id="mesero-entrega"></div>
+        </div>
+    </div>
+
+    <div id="view-tablet-menu" style="display:none;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; border-bottom:1px solid var(--border); padding-bottom:10px;">
+            <h1 style="color:#f1c40f; margin:0;"><i class="fas fa-book-open"></i> Nuestro Menú</h1>
+            <button class="btn" style="width:auto; background:#e74c3c;" onclick="cerrarMenuDigital()"><i class="fas fa-times"></i> Salir de Modo Cliente</button>
+        </div>
+        
+        <div style="display:flex; gap:10px; margin-bottom:15px; overflow-x:auto;" id="tablet-cat-filtros"></div>
+        <div class="menu-grid" id="tablet-menu-grid-ui" style="grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));"></div>
+    </div>
+
+    <div id="modal-camara-tablet" class="modal-pos">
+        <div class="modal-pos-box" style="width:400px; text-align:center;">
+            <h3 style="color:#9b59b6; margin-top:0;">Capturar Foto de Platillo</h3>
+            <video id="video-camara" autoplay playsinline></video>
+            <canvas id="canvas-camara" style="display:none;"></canvas>
+            <button class="btn" style="background:#2ecc71; margin-top:15px;" onclick="tomarFotoPlatillo()"><i class="fas fa-camera"></i> TOMAR FOTO</button>
+            <button class="btn" style="background:#e74c3c; margin-top:5px;" onclick="cerrarCamaraTablet()">CANCELAR</button>
+            <input type="hidden" id="camara-prod-codigo">
+        </div>
+    </div>
+
+    <div id="modal-nueva-mesa" class="modal-pos">
+        <div class="modal-pos-box" style="width:400px; text-align:center;">
+            <h3 style="margin-top:0; color:#2ecc71;"><i class="fas fa-plus-circle"></i> Abrir Nueva Mesa</h3>
+            <input type="text" id="nm-nombre" placeholder="Ej. Mesa 4, Barra 1, Familia Pérez">
+            <button class="btn" style="background:#2ecc71; margin-top:15px;" onclick="abrirNuevaMesa()">ABRIR MESA</button>
+            <button class="btn" style="background:#444; margin-top:5px;" onclick="document.getElementById('modal-nueva-mesa').style.display='none'">CANCELAR</button>
+        </div>
+    </div>
+
+    <div id="modal-platillo-rapido" class="modal-pos">
+        <div class="modal-pos-box" style="width:400px; text-align:center;">
+            <h3 style="margin-top:0; color:#e67e22;"><i class="fas fa-bolt"></i> Platillo Especial o Extra</h3>
+            <input type="text" id="pr-nombre" placeholder="Concepto (Ej. Extra Queso, Descorche)">
+            <input type="number" id="pr-precio" placeholder="Costo Unitario $">
+            <button class="btn" style="background:#e67e22; margin-top:15px;" onclick="agregarPlatilloRapido()">AÑADIR A COMANDA</button>
+            <button class="btn" style="background:#444; margin-top:5px;" onclick="document.getElementById('modal-platillo-rapido').style.display='none'">CANCELAR</button>
+        </div>
+    </div>
+
+    <div id="modal-menu-dia" class="modal-pos">
+        <div class="modal-pos-box" style="width:500px;">
+            <h3 style="margin-top:0; color:#f1c40f;"><i class="fas fa-utensils"></i> Configurar Menú del Día</h3>
+            <label style="font-size:11px; color:#aaa;">Costo General del Menú ($):</label>
+            <input type="number" id="md-costo" value="0">
+            <label style="font-size:11px; color:#aaa;">Sopa / Entrada:</label>
+            <input type="text" id="md-sopa" placeholder="Ej. Crema de elote">
+            <label style="font-size:11px; color:#aaa;">Plato Fuerte:</label>
+            <input type="text" id="md-fuerte" placeholder="Ej. Pechuga a la Cordon Bleu con puré">
+            <label style="font-size:11px; color:#aaa;">Bebida:</label>
+            <input type="text" id="md-bebida" placeholder="Ej. Agua de Jamaica (1 Lt)">
+            <label style="font-size:11px; color:#aaa;">Postre:</label>
+            <input type="text" id="md-postre" placeholder="Ej. Flan Napolitano">
+            <button class="btn" style="background:#f1c40f; color:#000; margin-top:15px;" onclick="guardarMenuDia()">GUARDAR MENÚ</button>
+            <button class="btn" style="background:#444; margin-top:5px;" onclick="document.getElementById('modal-menu-dia').style.display='none'">CERRAR</button>
+        </div>
+    </div>
+
+    <div id="modal-cobrar-mesa" class="modal-pos">
+        <div class="modal-pos-box" style="width:400px; text-align:center;">
+            <h3 style="margin-top:0; color:#3498db;"><i class="fas fa-cash-register"></i> Cobrar y Cerrar Mesa</h3>
+            <h1 style="color:#2ecc71; margin:10px 0;" id="mc-total-ui">$0.00</h1>
+            <label style="font-size:11px; color:#aaa;">Método de Pago:</label>
+            <select id="mc-metodo">
+                <option value="Efectivo">Efectivo</option>
+                <option value="Tarjeta">Tarjeta (Débito/Crédito)</option>
+                <option value="Transferencia">Transferencia</option>
+            </select>
+            <button class="btn" style="background:#3498db; margin-top:15px;" onclick="procesarCobroMesa()">CERRAR MESA</button>
+            <button class="btn" style="background:#444; margin-top:5px;" onclick="document.getElementById('modal-cobrar-mesa').style.display='none'">CANCELAR</button>
+        </div>
+    </div>
+
+    <div id="print-cuenta-area"></div>
+
+    <script>
+        const socket = io();
+        let inventarioRest = []; let categoriasRest = new Set(); 
+        let comandaActual = []; let mesaActivaId = null; let mesasGlobales = [];
+        let pedidosGlobales = []; let menuDiaGlobal = {};
+
+        function switchView(v) {
+            document.getElementById('view-meseros').style.display = v === 'meseros' ? 'flex' : 'none';
+            document.getElementById('view-cocina').style.display = v === 'cocina' ? 'flex' : 'none';
+            document.getElementById('btn-view-meseros').className = v === 'meseros' ? 'active' : '';
+            document.getElementById('btn-view-cocina').className = v === 'cocina' ? 'active' : '';
+        }
+
+        socket.on('connect', () => { socket.emit('join', { nombre_equipo: "Terminal_Restaurante" }); });
+        socket.on('init_data', (data) => {
+            if(data.inventario) { 
+                inventarioRest = data.inventario.filter(p => p.departamento.toLowerCase().includes('restaurante') || p.departamento.toLowerCase().includes('comida') || p.categoria.toLowerCase().includes('comida') || p.categoria.toLowerCase().includes('bebida') || p.departamento === '');
+                inventarioRest.forEach(p => { if(p.categoria) categoriasRest.add(p.categoria); });
+                renderCategorias(); filtrarMenu(''); 
+            }
+            if(data.mesas_restaurante) { mesasGlobales = data.mesas_restaurante; renderMesas(); }
+            if(data.pedidos_restaurante) { pedidosGlobales = data.pedidos_restaurante; renderCocina(); }
+            if(data.menu_dia) { menuDiaGlobal = data.menu_dia; renderizarMenuDiaUI(); }
+        });
+
+        // MESAS
+        function abrirNuevaMesa() {
+            let nm = document.getElementById('nm-nombre').value;
+            if(!nm) return alert("Ingresa un nombre.");
+            socket.emit('abrir_mesa_restaurante', {nombre: nm});
+            document.getElementById('nm-nombre').value = '';
+            document.getElementById('modal-nueva-mesa').style.display = 'none';
+        }
+        
+        socket.on('actualizar_mesas_restaurante', m => { 
+            mesasGlobales = m; renderMesas(); 
+            if(mesaActivaId) { let mObj = mesasGlobales.find(x => x.id === mesaActivaId); if(!mObj) deseleccionarMesa(); }
+        });
+
+        function renderMesas() {
+            let c = document.getElementById('lista-mesas-ui'); c.innerHTML = '';
+            mesasGlobales.forEach(m => {
+                let act = m.id === mesaActivaId ? 'active' : '';
+                c.innerHTML += `<div class="mesa-btn ${act}" onclick="seleccionarMesa('${m.id}')">
+                    <i class="fas fa-utensils"></i> ${m.nombre}<br>
+                    <small style="color:#aaa;">Atiende: ${m.abierta_por}</small>
+                    <div class="mesa-total">$${m.total.toFixed(2)}</div>
+                </div>`;
+            });
+        }
+
+        function seleccionarMesa(id) {
+            mesaActivaId = id;
+            document.getElementById('panel-catalogo').style.opacity = '1'; document.getElementById('panel-catalogo').style.pointerEvents = 'all';
+            document.getElementById('panel-comanda').style.opacity = '1'; document.getElementById('panel-comanda').style.pointerEvents = 'all';
+            let mObj = mesasGlobales.find(x => x.id === id);
+            document.getElementById('lbl-mesa-activa').innerText = mObj.nombre;
+            renderMesas(); renderComanda();
+        }
+        function deseleccionarMesa() {
+            mesaActivaId = null; comandaActual = [];
+            document.getElementById('panel-catalogo').style.opacity = '0.5'; document.getElementById('panel-catalogo').style.pointerEvents = 'none';
+            document.getElementById('panel-comanda').style.opacity = '0.5'; document.getElementById('panel-comanda').style.pointerEvents = 'none';
+            document.getElementById('lbl-mesa-activa').innerText = 'Selecciona una mesa';
+            renderMesas(); renderComanda();
+        }
+
+        // CATÁLOGO Y MENÚ DÍA
+        function renderCategorias() {
+            let c = document.getElementById('cat-filtros'); c.innerHTML = '<button class="menu-cat-btn active" onclick="filtrarMenu(\'\')">Todos</button>';
+            let t = document.getElementById('tablet-cat-filtros'); t.innerHTML = '<button class="menu-cat-btn active" onclick="filtrarTabletMenu(\'\')">Todos</button>';
+            categoriasRest.forEach(cat => { 
+                c.innerHTML += `<button class="menu-cat-btn" onclick="filtrarMenu('${cat}')">${cat}</button>`; 
+                t.innerHTML += `<button class="menu-cat-btn" onclick="filtrarTabletMenu('${cat}')">${cat}</button>`; 
+            });
+        }
+
+        function renderizarMenuDiaUI() {
+            let c = document.getElementById('menu-dia-ui'); c.innerHTML = '';
+            if(menuDiaGlobal && menuDiaGlobal.costo > 0) {
+                let desc = `Sopa: ${menuDiaGlobal.sopa} | Fuerte: ${menuDiaGlobal.fuerte} | Bebida: ${menuDiaGlobal.bebida} | Postre: ${menuDiaGlobal.postre}`;
+                c.innerHTML = `
+                    <div class="menu-dia-card" onclick="agregarPlatillo('MD-001', 'MENÚ DEL DÍA (Completo)', ${menuDiaGlobal.costo}, '${desc}')">
+                        <div style="display:flex; justify-content:space-between; align-items:center;">
+                            <h3 style="margin:0;"><i class="fas fa-star"></i> Menú del Día Ejecutivo</h3>
+                            <b style="font-size:22px;">$${parseFloat(menuDiaGlobal.costo).toFixed(2)}</b>
+                        </div>
+                        <div style="font-size:12px; margin-top:5px; opacity:0.9;">${desc}</div>
+                    </div>
+                `;
+                document.getElementById('md-costo').value = menuDiaGlobal.costo; document.getElementById('md-sopa').value = menuDiaGlobal.sopa; document.getElementById('md-fuerte').value = menuDiaGlobal.fuerte; document.getElementById('md-bebida').value = menuDiaGlobal.bebida; document.getElementById('md-postre').value = menuDiaGlobal.postre;
+            }
+        }
+
+        function guardarMenuDia() {
+            let data = { costo: parseFloat(document.getElementById('md-costo').value)||0, sopa: document.getElementById('md-sopa').value, fuerte: document.getElementById('md-fuerte').value, bebida: document.getElementById('md-bebida').value, postre: document.getElementById('md-postre').value };
+            socket.emit('guardar_menu_dia', data); document.getElementById('modal-menu-dia').style.display = 'none';
+        }
+        socket.on('actualizar_menu_dia', m => { menuDiaGlobal = m; renderizarMenuDiaUI(); });
+
+        function filtrarMenu(cat) {
+            document.querySelectorAll('#cat-filtros .menu-cat-btn').forEach(b => { if(b.innerText === (cat || 'Todos')) b.classList.add('active'); else b.classList.remove('active'); });
+            let c = document.getElementById('menu-grid-ui'); c.innerHTML = '';
+            inventarioRest.forEach(p => {
+                if(!cat || p.categoria === cat) {
+                    let imgHtml = (p.fotos && p.fotos.length>0) ? `<img src="/static/uploads/${p.fotos[0]}" class="menu-img">` : `<div class="menu-img"><i class="fas fa-utensils" style="font-size:30px; color:#555;"></i></div>`;
+                    let precio = p.precios_con_impuesto ? p.precios_con_impuesto[0] : (p.precio_1 || 0);
+                    let ingr = p.caracteristicas ? `<small style="display:block; color:#aaa; font-size:10px; margin-top:5px;">Ingredientes: ${p.caracteristicas}</small>` : '';
+                    c.innerHTML += `<div class="menu-item" onclick="agregarPlatillo('${p.codigo}', '${p.descripcion.replace(/'/g,"")}', ${precio}, '')">${imgHtml}<b style="font-size:12px; color:#fff; flex:1;">${p.descripcion}</b>${ingr}<span style="color:#2ecc71; font-weight:bold; margin-top:5px; font-size:16px;">$${precio.toFixed(2)}</span></div>`;
+                }
+            });
+        }
+
+        // PLATILLO EXTRA MANUAL
+        function agregarPlatilloRapido() {
+            let n = document.getElementById('pr-nombre').value; let p = parseFloat(document.getElementById('pr-precio').value);
+            if(!n || !p) return alert("Concepto y precio obligatorios.");
+            agregarPlatillo("EXT-" + parseInt(time.time()), n, p, "Servicio/Extra Manual");
+            document.getElementById('modal-platillo-rapido').style.display = 'none';
+            document.getElementById('pr-nombre').value = ''; document.getElementById('pr-precio').value = '';
+        }
+
+        function agregarPlatillo(cod, desc, precio, descEspecial) { comandaActual.push({ codigo: cod, descripcion: desc, precio: precio, nota: descEspecial }); renderComanda(); }
+
+        function addNotaPlatillo(idx) { let n = prompt("Nota para cocina (Ej. Sin cebolla, extra queso):", comandaActual[idx].nota); if(n !== null) { comandaActual[idx].nota = n; renderComanda(); } }
+
+        function renderComanda() {
+            let c = document.getElementById('comanda-list-ui'); c.innerHTML = ''; let total = 0;
+            comandaActual.forEach((p, i) => {
+                total += p.precio;
+                let notaHtml = p.nota ? `<div style="font-size:11px; color:#f39c12; margin-top:3px;"><i class="fas fa-comment-dots"></i> ${p.nota}</div>` : '';
+                c.innerHTML += `<div class="comanda-item"><div style="display:flex; justify-content:space-between; align-items:flex-start;"><div><b>${p.descripcion}</b><br><span style="color:#2ecc71;">$${p.precio.toFixed(2)}</span></div><div style="display:flex; gap:5px;"><button class="btn" style="width:auto; padding:5px; font-size:10px; background:#f39c12;" onclick="addNotaPlatillo(${i})" title="Nota a cocina"><i class="fas fa-edit"></i></button><button class="btn" style="width:auto; padding:5px; font-size:10px; background:#e74c3c;" onclick="comandaActual.splice(${i},1); renderComanda();"><i class="fas fa-times"></i></button></div></div>${notaHtml}</div>`;
+            });
+            document.getElementById('comanda-total-ui').innerText = "$" + total.toFixed(2);
+        }
+
+        function enviarComanda() {
+            if(comandaActual.length === 0) return alert("La comanda está vacía.");
+            if(!mesaActivaId) return alert("Selecciona una mesa primero.");
+            let mObj = mesasGlobales.find(x => x.id === mesaActivaId);
+            let data = { mesa_id: mesaActivaId, platillos: comandaActual, total: parseFloat(document.getElementById('comanda-total-ui').innerText.replace('$','')) };
+            socket.emit('enviar_pedido_cocina', data);
+            comandaActual = []; renderComanda(); window.parent.showToast("Restaurante", "Comanda enviada a cocina.");
+        }
+
+        // COCINA Y KANBAN 4 PASOS
+        socket.on('actualizar_pedidos_restaurante', p => { pedidosGlobales = p; renderCocina(); });
+        
+        function renderCocina() {
+            let cR = document.getElementById('cocina-recepcion'); cR.innerHTML = '';
+            let cP = document.getElementById('cocina-preparacion'); cP.innerHTML = '';
+            let cF = document.getElementById('cocina-finalizado'); cF.innerHTML = '';
+            let cE = document.getElementById('mesero-entrega'); cE.innerHTML = '';
+
+            pedidosGlobales.forEach(p => {
+                let platillosHtml = '';
+                p.platillos.forEach(pl => {
+                    let n = pl.nota ? `<span style="color:#f39c12; font-size:11px; display:block; margin-left:10px;">- ${pl.nota}</span>` : '';
+                    platillosHtml += `<div style="font-size:13px; margin-bottom:5px;">• ${pl.descripcion} ${n}</div>`;
+                });
+
+                let btnHtml = '';
+                if(p.estado === 'Recepcion') btnHtml = `<button class="btn" style="background:#f39c12; margin-top:10px;" onclick="socket.emit('cambiar_estado_pedido', {id: '${p.id}', estado: 'Preparacion'})"><i class="fas fa-fire"></i> Empezar a Cocinar</button>`;
+                else if(p.estado === 'Preparacion') btnHtml = `<button class="btn" style="background:#2ecc71; margin-top:10px;" onclick="socket.emit('cambiar_estado_pedido', {id: '${p.id}', estado: 'Terminado'})"><i class="fas fa-check-double"></i> Finalizar Platillos</button>`;
+                else if(p.estado === 'Terminado') btnHtml = `<button class="btn" style="background:#3498db; margin-top:10px;" onclick="socket.emit('marcar_entregado_pedido', {id: '${p.id}'})"><i class="fas fa-hand-holding"></i> Entregar a Mesa</button>`;
+
+                let card = `<div class="k-card"><div style="display:flex; justify-content:space-between; border-bottom:1px solid #444; padding-bottom:5px; margin-bottom:10px;"><b style="color:var(--accent); font-size:16px;">${p.mesa_nombre}</b><span style="color:#aaa; font-size:11px;">${p.fecha_hora}</span></div>${platillosHtml}<div style="font-size:10px; color:#666; margin-top:10px; text-align:right;">Atendió: ${p.atendido_por}</div>${btnHtml}</div>`;
+
+                if(p.estado === 'Recepcion') cR.innerHTML += card;
+                else if(p.estado === 'Preparacion') cP.innerHTML += card;
+                else if(p.estado === 'Terminado') { cF.innerHTML += card; cE.innerHTML += card; }
+            });
+        }
+
+        // CUENTA E IMPRESIÓN
+        function imprimirCuentaMesa() {
+            if(!mesaActivaId) return;
+            let mObj = mesasGlobales.find(x => x.id === mesaActivaId); if(!mObj) return;
+            if(mObj.platillos.length === 0) return alert("La mesa no tiene consumo registrado.");
+
+            let area = document.getElementById('print-cuenta-area');
+            let html = `<div style="text-align:center; margin-bottom:10px; border-bottom:1px dashed #000; padding-bottom:10px;"><h2 style="margin:0;">RESTAURANTE</h2><p style="margin:0; font-size:10px;">Cuenta de Mesa</p></div><div style="font-size:12px; margin-bottom:10px;"><b>Mesa:</b> ${mObj.nombre}<br><b>Atiende:</b> ${mObj.abierta_por}<br><b>Apertura:</b> ${mObj.fecha_apertura}</div><table style="width:100%; border-collapse:collapse; font-size:12px; margin-bottom:10px;"><tr style="border-bottom:1px solid #000;"><th style="text-align:left;">Cant</th><th style="text-align:left;">Desc</th><th style="text-align:right;">Importe</th></tr>`;
+            
+            let agrupados = {};
+            mObj.platillos.forEach(p => { let key = p.descripcion; if(!agrupados[key]) agrupados[key] = {cant:0, precio:p.precio, subtotal:0}; agrupados[key].cant++; agrupados[key].subtotal += p.precio; });
+            for(let key in agrupados) { let item = agrupados[key]; html += `<tr><td>${item.cant}</td><td>${key}</td><td style="text-align:right;">$${item.subtotal.toFixed(2)}</td></tr>`; }
+
+            html += `</table><div style="text-align:right; font-size:18px; font-weight:bold; border-top:1px dashed #000; padding-top:10px;">TOTAL: $${mObj.total.toFixed(2)}</div><div style="text-align:center; font-size:10px; margin-top:20px;">*** Gracias por su preferencia ***</div><div style="margin-top:15px;" class="no-print"><button class="btn" style="background:#2ecc71; margin-bottom:5px;" onclick="document.getElementById('modal-cobrar-mesa').style.display='flex'; document.getElementById('mc-total-ui').innerText = '$${mObj.total.toFixed(2)}';"><i class="fas fa-check"></i> PROCEDER AL PAGO</button><button class="btn" style="background:#e74c3c;" onclick="location.reload()">CERRAR VISTA IMPRESIÓN</button></div>`;
+            area.innerHTML = html; window.print();
+        }
+
+        function procesarCobroMesa() {
+            if(!mesaActivaId) return; let mObj = mesasGlobales.find(x => x.id === mesaActivaId);
+            if(mObj.platillos.length === 0) { socket.emit('cerrar_mesa_restaurante', {mesa_id: mesaActivaId, metodo_pago: 'Efectivo'}); document.getElementById('modal-cobrar-mesa').style.display='none'; deseleccionarMesa(); return; }
+            let met = document.getElementById('mc-metodo').value;
+            socket.emit('cerrar_mesa_restaurante', {mesa_id: mesaActivaId, metodo_pago: met});
+            document.getElementById('modal-cobrar-mesa').style.display='none'; window.parent.showToast("Mesa Cobrada", `Mesa ${mObj.nombre} cerrada y guardada en caja.`); deseleccionarMesa();
+        }
+
+        // ============================
+        // MODO MENÚ DIGITAL PARA CLIENTES (TABLET)
+        // ============================
+        let videoStream = null;
+        function activarMenuDigital() {
+            document.getElementById('view-tablet-menu').style.display = 'flex';
+            filtrarTabletMenu('');
+        }
+        function cerrarMenuDigital() {
+            document.getElementById('view-tablet-menu').style.display = 'none';
+        }
+        
+        function filtrarTabletMenu(cat) {
+            document.querySelectorAll('#tablet-cat-filtros .menu-cat-btn').forEach(b => { if(b.innerText === (cat || 'Todos')) b.classList.add('active'); else b.classList.remove('active'); });
+            let c = document.getElementById('tablet-menu-grid-ui'); c.innerHTML = '';
+            
+            if(menuDiaGlobal && menuDiaGlobal.costo > 0 && (!cat || cat === 'Menú del Día')) {
+                let desc = `Sopa: ${menuDiaGlobal.sopa} | Fuerte: ${menuDiaGlobal.fuerte} | Bebida: ${menuDiaGlobal.bebida} | Postre: ${menuDiaGlobal.postre}`;
+                c.innerHTML += `<div class="menu-item" style="border: 2px solid #f1c40f;">
+                    <div class="menu-img"><i class="fas fa-star" style="font-size:40px; color:#f1c40f;"></i></div>
+                    <b style="font-size:16px; color:#f1c40f;">Menú del Día Ejecutivo</b>
+                    <small style="color:#aaa; font-size:12px; margin-top:5px;">${desc}</small>
+                    <span style="color:#2ecc71; font-weight:bold; margin-top:10px; font-size:20px;">$${parseFloat(menuDiaGlobal.costo).toFixed(2)}</span>
+                </div>`;
+            }
+
+            inventarioRest.forEach(p => {
+                if(!cat || p.categoria === cat) {
+                    let imgHtml = (p.fotos && p.fotos.length>0) ? `<img src="/static/uploads/${p.fotos[0]}" class="menu-img" style="height:150px;">` : `<div class="menu-img" style="height:150px; background:rgba(255,255,255,0.05);"><i class="fas fa-utensils" style="font-size:40px; color:#555;"></i></div>`;
+                    let precio = p.precios_con_impuesto ? p.precios_con_impuesto[0] : (p.precio_1 || 0);
+                    let ingr = p.caracteristicas ? `<small style="display:block; color:#aaa; font-size:12px; margin-top:5px;">${p.caracteristicas}</small>` : '';
+                    c.innerHTML += `
+                        <div class="menu-item" style="padding:15px; position:relative;">
+                            <button class="btn no-print" style="position:absolute; top:5px; right:5px; background:rgba(0,0,0,0.8); width:auto; padding:5px 10px; font-size:10px; border:1px solid #aaa;" onclick="abrirCamaraTablet('${p.codigo}')"><i class="fas fa-camera"></i></button>
+                            ${imgHtml}
+                            <b style="font-size:18px; color:#fff;">${p.descripcion}</b>
+                            ${ingr}
+                            <span style="color:#2ecc71; font-weight:bold; margin-top:10px; font-size:22px;">$${precio.toFixed(2)}</span>
+                        </div>
+                    `;
+                }
+            });
+        }
+
+        async function abrirCamaraTablet(cod) {
+            document.getElementById('camara-prod-codigo').value = cod;
+            document.getElementById('modal-camara-tablet').style.display = 'flex';
+            let video = document.getElementById('video-camara');
+            video.style.display = 'block';
+            try {
+                videoStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+                video.srcObject = videoStream;
+            } catch(e) {
+                alert("No se pudo acceder a la cámara. Revisa permisos.");
+                cerrarCamaraTablet();
+            }
+        }
+
+        async function tomarFotoPlatillo() {
+            let video = document.getElementById('video-camara');
+            let canvas = document.getElementById('canvas-camara');
+            let ctx = canvas.getContext('2d');
+            canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            let imgData = canvas.toDataURL('image/jpeg');
+            let cod = document.getElementById('camara-prod-codigo').value;
+            
+            try {
+                let res = await fetch('/upload_rest_camera', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ image: imgData, codigo: cod })
+                });
+                let rData = await res.json();
+                if(rData.filename) {
+                    window.parent.showToast("Éxito", "Foto capturada y guardada en el catálogo.");
+                }
+            } catch(e) { alert("Error guardando foto."); }
+            cerrarCamaraTablet();
+        }
+
+        function cerrarCamaraTablet() {
+            document.getElementById('modal-camara-tablet').style.display = 'none';
+            if(videoStream) { videoStream.getTracks().forEach(t => t.stop()); videoStream = null; }
+            document.getElementById('video-camara').style.display = 'none';
+        }
+    </script>
+</body>
+</html>

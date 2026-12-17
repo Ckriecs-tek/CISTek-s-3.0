@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Calendario ERP</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js"></script>
+    <link href='https://cdn.jsdelivr.net/npm/fullcalendar@5.10.1/main.min.css' rel='stylesheet' />
+    <script src='https://cdn.jsdelivr.net/npm/fullcalendar@5.10.1/main.min.js'></script>
+    <script src='https://cdn.jsdelivr.net/npm/fullcalendar@5.10.1/locales-all.min.js'></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    <style>
+        :root { --bg-card: #1f2937; --accent: #3b82f6; --border: rgba(255,255,255,0.08); --sys-font: 'Segoe UI', sans-serif; }
+        body { background: transparent; color: #f3f4f6; font-family: var(--sys-font); margin: 0; padding: 20px; height: 100vh; box-sizing: border-box; display: flex; flex-direction: column;}
+        .card { background: var(--bg-card); border-radius: 12px; border: 1px solid var(--border); padding: 15px; flex: 1; display: flex; flex-direction: column;}
+        .fc-theme-standard td, .fc-theme-standard th, .fc-theme-standard .fc-scrollgrid { border-color: var(--border) !important; } .fc-toolbar-title { color: var(--accent); } .fc-button-primary { background-color: var(--accent) !important; border-color: var(--accent) !important; } .fc-daygrid-day-number { color: #aaa; }
+        .modal { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); display: none; justify-content: center; align-items: center; z-index: 3000; }
+        .modal-box { background: var(--bg-card); padding: 25px; border-radius: 15px; width: 450px; max-width: 100%; border: 1px solid var(--border); }
+        input, textarea, select { width: 100%; padding: 10px; border-radius: 8px; background: rgba(0,0,0,0.5); border: 1px solid #444; color: white; margin-bottom: 10px; box-sizing: border-box; }
+        .btn { width: 100%; padding: 10px; border-radius: 8px; border: none; font-weight: bold; cursor: pointer; background: var(--accent); color: white;}
+    </style>
+</head>
+<body>
+    <div class="card"><div id="calendario-contenedor" style="flex:1;"></div></div>
+
+    <div id="modal-cal" class="modal">
+        <div class="modal-box">
+            <h3 style="color:#f1c40f; margin-top:0;" id="mc-title">Programar Tarea en Calendario</h3>
+            <input type="hidden" id="cal-edit-id">
+            <input type="date" id="cal-fecha"><input type="time" id="cal-hora">
+            <input type="text" id="cal-desc" placeholder="Instrucción de la Tarea...">
+            <button class="btn" style="background:#2ecc71;" id="btn-save" onclick="guardarEvento()">AGENDAR TAREA</button>
+            <button class="btn" style="background:#444; margin-top:5px;" onclick="document.getElementById('modal-cal').style.display='none'">CANCELAR</button>
+        </div>
+    </div>
+
+    <div id="modal-accion-tarea" class="modal">
+        <div class="modal-box" style="text-align:center;">
+            <h3 id="mat-titulo" style="color:var(--accent); margin-top:0;"></h3>
+            <input type="hidden" id="mat-id">
+            <button class="btn" style="background:#f39c12; margin-bottom:10px;" onclick="abrirEdicion()"><i class="fas fa-edit"></i> EDITAR TAREA</button>
+            <button class="btn" style="background:#2ecc71; margin-bottom:10px;" onclick="matFinalizar()"><i class="fas fa-check"></i> MARCAR COMO FINALIZADA</button>
+            <button class="btn" style="background:#e74c3c; margin-bottom:10px;" onclick="matEliminar()"><i class="fas fa-trash"></i> ELIMINAR DEL CALENDARIO</button>
+            <button class="btn" style="background:transparent; border:1px solid #444;" onclick="document.getElementById('modal-accion-tarea').style.display='none'">CERRAR CANCELAR</button>
+        </div>
+    </div>
+
+    <script>
+        const socket = io(); let calendar; let fechasGlobales = [];
+        const emitOrQueue = window.parent.emitOrQueue || function(event, data) { socket.emit(event, data); };
+        
+        socket.on('connect', () => { socket.emit('join', { nombre_equipo: "Terminal_Calendario" }); });
+        socket.on('init_data', (data) => {
+            if(data.tareas_cal) { fechasGlobales = data.tareas_cal; inicializarCalendario(); }
+            if(data.sys && data.sys.color_bg) aplicarMisPrefs(data.sys);
+        });
+
+        socket.on('actualizar_calendario', (data) => { fechasGlobales = data; inicializarCalendario(); });
+        socket.on('prefs_actualizadas', (p) => { aplicarMisPrefs(p); });
+        function aplicarMisPrefs(p) { if(p.font) { document.documentElement.style.setProperty('--sys-font', p.font); } }
+
+        function inicializarCalendario() {
+            let el = document.getElementById('calendario-contenedor'); el.innerHTML = '';
+            let evtList = fechasGlobales.map(t => ({ id: t.id, title: t.descripcion, start: t.fecha_hora.replace(' ', 'T'), backgroundColor: t.completada ? '#2ecc71' : '#f39c12', borderColor: 'transparent' }));
+            calendar = new FullCalendar.Calendar(el, {
+                initialView: 'dayGridMonth', locale: 'es', height: '100%', events: evtList,
+                dateClick: function(info) {
+                    document.getElementById('cal-edit-id').value = '';
+                    document.getElementById('mc-title').innerText = 'Programar Tarea';
+                    document.getElementById('btn-save').innerText = 'AGENDAR TAREA';
+                    document.getElementById('cal-fecha').value = info.dateStr;
+                    document.getElementById('cal-desc').value = '';
+                    document.getElementById('modal-cal').style.display = 'flex';
+                },
+                eventClick: function(info) {
+                    document.getElementById('mat-id').value = info.event.id;
+                    document.getElementById('mat-titulo').innerText = info.event.title;
+                    document.getElementById('modal-accion-tarea').style.display = 'flex';
+                }
+            });
+            calendar.render();
+        }
+
+        // PUNTO 1: Flujo de Edición
+        function abrirEdicion() {
+            let targetId = document.getElementById('mat-id').value;
+            let tarea = fechasGlobales.find(t => String(t.id) === targetId);
+            if(tarea) {
+                document.getElementById('modal-accion-tarea').style.display = 'none';
+                document.getElementById('cal-edit-id').value = tarea.id;
+                document.getElementById('cal-fecha').value = tarea.fecha_hora.split(' ')[0];
+                document.getElementById('cal-hora').value = tarea.fecha_hora.split(' ')[1] ? tarea.fecha_hora.split(' ')[1].substring(0,5) : '';
+                document.getElementById('cal-desc').value = tarea.descripcion;
+                document.getElementById('mc-title').innerText = 'Editar Tarea de Agenda';
+                document.getElementById('btn-save').innerText = 'ACTUALIZAR EVENTO';
+                document.getElementById('modal-cal').style.display = 'flex';
+            }
+        }
+
+        function matFinalizar() { emitOrQueue('completar_agenda', {id: document.getElementById('mat-id').value}); document.getElementById('modal-accion-tarea').style.display = 'none'; }
+        function matEliminar() { if(confirm("¿Eliminar este evento del calendario permanentemente?")) { emitOrQueue('eliminar_evento_cal', {id: document.getElementById('mat-id').value}); document.getElementById('modal-accion-tarea').style.display = 'none'; } }
+
+        function guardarEvento() {
+            let f = document.getElementById('cal-fecha').value; let h = document.getElementById('cal-hora').value; let d = document.getElementById('cal-desc').value;
+            let idEdit = document.getElementById('cal-edit-id').value;
+            if(!f || !h || !d) return alert("Faltan campos obligatorios.");
+            
+            if(idEdit) {
+                emitOrQueue('editar_evento_cal', { id: idEdit, fecha_hora: f + " " + h, descripcion: d });
+            } else {
+                emitOrQueue('guardar_evento_cal', { fecha_hora: f + " " + h, descripcion: d, usuarios_asignados: ['GENERAL'] });
+            }
+            document.getElementById('modal-cal').style.display = 'none'; 
+        }
+    </script>
+</body>
+</html>

@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Almacén de Archivos Corporativo</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    <style>
+        :root { --bg-card: #1f2937; --accent: #e67e22; --border: rgba(255,255,255,0.08); --sys-font: 'Segoe UI', sans-serif; }
+        body { background: transparent; color: #f3f4f6; font-family: var(--sys-font); margin: 0; padding: 15px; box-sizing: border-box; display: flex; flex-direction: column; height: 100vh; overflow: hidden;}
+        .layout { display: flex; gap: 15px; flex: 1; overflow: hidden; }
+        .sidebar { width: 280px; background: var(--bg-card); border-radius: 12px; border: 1px solid var(--border); padding: 15px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; flex-shrink: 0; }
+        .main-content { flex: 1; display: flex; flex-direction: column; gap: 15px; overflow-y: auto; }
+        .card { background: var(--bg-card); border-radius: 12px; border: 1px solid var(--border); padding: 15px; }
+        input, textarea, select { width: 100%; padding: 10px; border-radius: 8px; background: rgba(0,0,0,0.5); border: 1px solid #444; color: white; box-sizing: border-box; margin-bottom: 5px; font-size:12px;}
+        .btn { padding: 10px; border-radius: 8px; border: none; font-weight: bold; cursor: pointer; background: var(--accent); color: white; transition: 0.2s; font-size:12px;}
+        .btn:hover { filter: brightness(1.1); }
+        .folder-item { background: rgba(255,255,255,0.03); border: 1px solid var(--border); padding: 10px; border-radius: 8px; cursor: pointer; transition: 0.2s; position: relative;}
+        .folder-item:hover, .folder-item.active { background: rgba(230, 126, 34, 0.15); border-color: var(--accent); }
+        table { width: 100%; border-collapse: collapse; font-size: 12px; }
+        th, td { padding: 10px; text-align: left; border-bottom: 1px solid var(--border); }
+        th { color: var(--accent); background: rgba(0,0,0,0.2); }
+    </style>
+</head>
+<body>
+    <div class="layout">
+        <div class="sidebar">
+            <h4 style="margin:0 0 10px 0; color:var(--accent); text-transform: uppercase;"><i class="fas fa-folder-plus"></i> Carpetas Almacén</h4>
+            {% if role.lower() in ['admin', 'creador'] %}
+            <div style="background:rgba(0,0,0,0.2); padding:10px; border-radius:8px; border:1px solid #333; margin-bottom:10px;">
+                <input type="hidden" id="folder-edit-id">
+                <input type="text" id="folder-name" placeholder="Nombre de Carpeta">
+                <textarea id="folder-desc" placeholder="Descripción del contenido..." rows="2"></textarea>
+                <button class="btn" onclick="guardarCarpeta()" id="btn-folder-save" style="width:100%;"><i class="fas fa-save"></i> Crear Carpeta</button>
+            </div>
+            {% endif %}
+            <div id="lista-carpetas-ui" style="display:flex; flex-direction:column; gap:6px;"></div>
+        </div>
+
+        <div class="main-content">
+            <div class="card" id="carpeta-detalles-header" style="border-left:4px solid var(--accent); display:none;">
+                <h2 id="view-folder-title" style="margin:0; color:var(--accent);">Selecciona una carpeta</h2>
+                <p id="view-folder-desc" style="margin:5px 0 0 0; font-size:12px; color:#aaa;"></p>
+                
+                <div style="display:flex; gap:10px; align-items:center; margin-top:15px; background:rgba(230, 126, 34, 0.05); padding:15px; border-radius:8px; border: 2px dashed #e67e22;">
+                    <div style="flex:1;">
+                        <input type="file" id="archivo-upload-input" style="margin:0 0 5px 0;">
+                        <input type="text" id="archivo-desc-input" placeholder="Añade una descripción o detalles de este archivo (Opcional)..." style="margin:0;">
+                    </div>
+                    <div style="width:150px;">
+                        <label style="font-size:10px; color:#aaa; margin-bottom:2px; display:block;">Eliminación Automática</label>
+                        <select id="archivo-expiracion" style="margin:0;">
+                            <option value="perm">Permanente</option>
+                            <option value="12h">En 12 Horas</option>
+                            <option value="1d">En 1 Día</option>
+                            <option value="1w">En 1 Semana</option>
+                            <option value="1m">En 1 Mes</option>
+                        </select>
+                    </div>
+                    <button class="btn" onclick="subirArchivoACarpeta()" style="width:auto; padding:15px 25px;"><i class="fas fa-upload"></i> Subir</button>
+                </div>
+            </div>
+
+            <div class="card" style="flex:1; display:flex; flex-direction:column; padding:0; overflow:hidden;">
+                <div style="padding:15px; background:rgba(0,0,0,0.2); border-bottom:1px solid var(--border);">
+                    <input type="text" id="archivo-buscador" placeholder="🔍 Buscar archivo por nombre, descripción o fecha..." oninput="visualizarCarpeta(carpetaActivaId)" style="margin:0; border:none; background:transparent; font-size:14px;">
+                </div>
+                <div style="flex:1; overflow-y:auto; padding:15px;">
+                    <table>
+                        <thead>
+                            <tr><th style="width:40%">Documento y Detalles</th><th>Fecha Carga</th><th>Expira</th><th>Subió</th><th>Acción</th></tr>
+                        </thead>
+                        <tbody id="lista-archivos-carpeta-ui">
+                            <tr><td colspan="5" style="text-align:center; color:#666; padding:40px;">Ninguna carpeta seleccionada.</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const socket = io();
+        let almacenGlobal = []; let carpetaActivaId = null;
+
+        socket.on('connect', () => { socket.emit('join', { nombre_equipo: "Terminal_Almacen" }); });
+        socket.on('init_data', (data) => { if(data.almacen) { almacenGlobal = data.almacen; renderCarpetas(); } });
+        socket.on('actualizar_almacen_global', (alm) => { almacenGlobal = alm; renderCarpetas(); if(carpetaActivaId) visualizarCarpeta(carpetaActivaId); });
+
+        function renderCarpetas() {
+            let c = document.getElementById('lista-carpetas-ui'); c.innerHTML = '';
+            almacenGlobal.forEach(f => {
+                let act = f.id == carpetaActivaId ? 'active' : '';
+                let adminBtns = '';
+                if("{{ role }}".toLowerCase() === 'admin' || "{{ role }}".toLowerCase() === 'creador') {
+                    adminBtns = `<div style="position:absolute; top:8px; right:8px; display:flex; gap:4px;"><i class="fas fa-edit" style="color:#f1c40f; cursor:pointer;" onclick="event.stopPropagation(); cargarEdicionCarpeta('${f.id}','${f.nombre}','${f.descripcion}')"></i><i class="fas fa-trash" style="color:#e74c3c; cursor:pointer;" onclick="event.stopPropagation(); borrarCarpeta('${f.id}')"></i></div>`;
+                }
+                c.innerHTML += `<div class="folder-item ${act}" onclick="visualizarCarpeta('${f.id}')">${adminBtns}<b style="font-size:13px; color:#fff;"><i class="fas fa-folder" style="color:var(--accent); margin-right:6px;"></i> ${f.nombre}</b><br><small style="color:#888; font-size:10px; display:block; margin-top:3px; max-width:80%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${f.descripcion || 'Sin descripción.'}</small></div>`;
+            });
+        }
+
+        function guardarCarpeta() { let id = document.getElementById('folder-edit-id').value; let nom = document.getElementById('folder-name').value; let desc = document.getElementById('folder-desc').value; if(!nom) return alert("Nombre obligatorio."); if(id) { socket.emit('editar_carpeta_almacen', {id: id, nombre: nom, descripcion: desc}); } else { socket.emit('crear_carpeta_almacen', {nombre: nom, descripcion: desc}); } limpiarFormCarpeta(); }
+        function cargarEdicionCarpeta(id, nom, desc) { document.getElementById('folder-edit-id').value = id; document.getElementById('folder-name').value = nom; document.getElementById('folder-desc').value = desc; document.getElementById('btn-folder-save').innerHTML = '<i class="fas fa-edit"></i> Guardar Cambios'; }
+        function limpiarFormCarpeta() { document.getElementById('folder-edit-id').value = ''; document.getElementById('folder-name').value = ''; document.getElementById('folder-desc').value = ''; document.getElementById('btn-folder-save').innerHTML = '<i class="fas fa-plus"></i> Crear Carpeta'; }
+        function borrarCarpeta(id) { if(confirm('¿Eliminar esta carpeta por completo con todos los archivos vinculados en su interior?')) { socket.emit('eliminar_carpeta_almacen', {id: id}); if(carpetaActivaId == id) { carpetaActivaId = null; document.getElementById('carpeta-detalles-header').style.display = 'none'; document.getElementById('lista-archivos-carpeta-ui').innerHTML = `<tr><td colspan="5" style="text-align:center; color:#666; padding:40px;">Ninguna carpeta seleccionada actualmente.</td></tr>`; } } }
+
+        function visualizarCarpeta(id) {
+            carpetaActivaId = id; document.querySelectorAll('.folder-item').forEach(el => el.classList.remove('active'));
+            let f = almacenGlobal.find(x => x.id == id); if(!f) return;
+            document.getElementById('view-folder-title').innerHTML = `<i class="fas fa-folder-open"></i> ${f.nombre}`; document.getElementById('view-folder-desc').innerText = f.descripcion || 'Sin descripción.'; document.getElementById('carpeta-detalles-header').style.display = 'block';
+            let tbody = document.getElementById('lista-archivos-carpeta-ui'); tbody.innerHTML = '';
+            let term = document.getElementById('archivo-buscador').value.toLowerCase();
+
+            if(!f.archivos || f.archivos.length === 0) { tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; color:#555; padding:30px;">Esta carpeta está vacía.</td></tr>`; return; }
+            
+            f.archivos.slice().reverse().forEach(a => {
+                let txtBusq = (a.filename + (a.descripcion||'') + a.fecha + a.subido_por).toLowerCase();
+                if(!term || txtBusq.includes(term)) {
+                    let descTag = a.descripcion ? `<br><small style="color:#aaa;">${a.descripcion}</small>` : '';
+                    let expTag = a.fecha_expiracion ? `<span style="color:#e74c3c; font-size:10px;">${a.fecha_expiracion}</span>` : '<span style="color:#2ecc71; font-size:10px;">Nunca</span>';
+                    let delBtn = '';
+                    if("{{ role }}".toLowerCase() === 'admin' || "{{ role }}".toLowerCase() === 'creador') {
+                        delBtn = `<button class="btn" style="background:#e74c3c; width:auto; padding:4px 8px; font-size:11px;" onclick="eliminarArchivoPermanente('${f.id}', '${a.filename}')" title="Borrar del servidor"><i class="fas fa-trash"></i></button>`;
+                    }
+                    tbody.innerHTML += `<tr>
+                            <td><a href="/static/uploads/${a.filename}" target="_blank" style="color:#e67e22; font-weight:bold; text-decoration:none;"><i class="fas fa-file-alt"></i> ${a.filename.substring(11)}</a>${descTag}</td>
+                            <td>${a.fecha}</td>
+                            <td>${expTag}</td>
+                            <td><span style="color:#f1c40f;">${a.subido_por}</span></td>
+                            <td style="display:flex; gap:5px;">
+                                <button class="btn" style="background:#444; width:auto; padding:4px 8px; font-size:11px;" onclick="window.open('/static/uploads/${a.filename}')"><i class="fas fa-download"></i></button>
+                                ${delBtn}
+                            </td>
+                        </tr>`;
+                }
+            });
+            renderCarpetas();
+        }
+
+        async function subirArchivoACarpeta() {
+            let inp = document.getElementById('archivo-upload-input');
+            let dsc = document.getElementById('archivo-desc-input').value;
+            let exp = document.getElementById('archivo-expiracion').value;
+            if(!inp.files || inp.files.length === 0) return alert("Selecciona un archivo.");
+            if(!carpetaActivaId) return alert("Error: Ninguna carpeta activa.");
+
+            let fd = new FormData(); fd.append('file', inp.files[0]);
+            try {
+                let res = await fetch('/upload_file', {method: 'POST', body: fd});
+                let rData = await res.json();
+                if(rData.filename) {
+                    socket.emit('vincular_archivo_carpeta', {carpeta_id: carpetaActivaId, filename: rData.filename, descripcion: dsc, expiracion: exp});
+                    inp.value = ''; document.getElementById('archivo-desc-input').value = '';
+                    window.parent.showToast("Almacén", "Archivo subido correctamente.");
+                } else if(rData.error) { alert(rData.error); }
+            } catch(e) { alert("Error al conectar con el servidor."); }
+        }
+
+        function eliminarArchivoPermanente(carpetaId, filename) {
+            if(confirm('¿Eliminar PERMANENTEMENTE este archivo del servidor? Esta acción liberará espacio, pero el archivo no podrá ser recuperado.')) {
+                socket.emit('eliminar_archivo_almacen', {carpeta_id: carpetaId, filename: filename});
+            }
+        }
+    </script>
+</body>
+</html>

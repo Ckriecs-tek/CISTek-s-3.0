@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Mi Panel Personal</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    <style>
+        :root { --bg-card: #1f2937; --accent: #3b82f6; --border: rgba(255,255,255,0.08); --sys-font: 'Segoe UI', sans-serif; }
+        body { background: transparent; color: #f3f4f6; font-family: var(--sys-font); margin: 0; padding: 15px; box-sizing: border-box; display: flex; flex-direction: column; height: 100vh; overflow: hidden;}
+        .grid-layout { display: flex; gap: 20px; flex: 1; overflow: hidden; }
+        .col { flex: 1; display: flex; flex-direction: column; gap: 15px; overflow-y: auto; height: 100%; padding-right:5px;}
+        .card { background: var(--bg-card); border-radius: 12px; border: 1px solid var(--border); padding: 20px; }
+        .btn { width: 100%; padding: 10px; border-radius: 8px; border: none; font-weight: bold; cursor: pointer; background: var(--accent); color: white; transition: 0.2s;}
+        input, select { width: 100%; padding: 10px; border-radius: 8px; background: rgba(0,0,0,0.5); border: 1px solid #444; color: white; margin-bottom: 5px; }
+        
+        .break-active-banner { background: linear-gradient(90deg, #d35400, #c0392b); border-radius: 8px; padding: 15px; text-align: center; margin-bottom: 10px; border: 1px solid #e67e22; animation: pulse 2s infinite;}
+        @keyframes pulse { 0% { opacity: 0.9; } 50% { opacity: 1; } 100% { opacity: 0.9; } }
+    </style>
+</head>
+<body>
+    <div class="grid-layout">
+        <div class="col" style="flex:1.3;">
+            <div class="card" style="display:flex; flex-direction:column; padding:0; height:50%;">
+                <h3 style="margin:0; padding:15px; background:rgba(0,0,0,0.3); color:#f1c40f;"><i class="fas fa-clipboard-check"></i> Archivo Personal de Tareas</h3>
+                <div style="display:flex; gap:5px; padding:10px;">
+                    <button class="btn" id="tab-pend" style="background:var(--accent);" onclick="filtrarArchivo('pendientes')">Ver Pendientes</button>
+                    <button class="btn" id="tab-fin" style="background:#444;" onclick="filtrarArchivo('finalizadas')">Ver Finalizadas</button>
+                </div>
+                <div style="padding:0 10px 10px 10px;">
+                    <input type="text" id="search-tareas" placeholder="🔍 Buscar tarea..." oninput="renderArchivo()" style="background:rgba(0,0,0,0.6); border:1px solid #444;">
+                </div>
+                <div id="archivo-tareas" style="flex:1; overflow-y:auto; padding:15px;"></div>
+            </div>
+
+            <div class="card" style="display:flex; flex-direction:column; padding:0; height:50%;">
+                <h3 style="margin:0; padding:15px; background:rgba(0,0,0,0.3); color:#2ecc71;"><i class="fas fa-wallet"></i> Estado de Cuenta (Préstamos y POS)</h3>
+                <div style="text-align:center; padding:10px; border-bottom:1px solid var(--border);">
+                    <span style="font-size:12px; color:#aaa;">Saldo Pendiente por Liquidar</span><br>
+                    <b id="mi-saldo-ui" style="font-size:30px; color:#e74c3c;">$0.00</b>
+                </div>
+                <div id="historial-cuenta-personal" style="flex:1; overflow-y:auto; padding:15px;"></div>
+            </div>
+        </div>
+
+        <div class="col">
+            <div class="card" style="border-top: 4px solid #e67e22;">
+                <h3 style="margin-top:0; color:#e67e22;"><i class="fas fa-mug-hot"></i> Control de Descanso / Break</h3>
+                <div id="break-status-container" style="display:none;" class="break-active-banner">
+                    <b style="font-size:15px;"><i class="fas fa-user-clock"></i> Te encuentras actualmente en BREAK</b><br>
+                    <small>Motivo registrado: <span id="lbl-motivo-break"></span></small>
+                    <button class="btn" style="background:#2ecc71; margin-top:10px; color:white;" onclick="terminarBreak()"><i class="fas fa-sign-in-alt"></i> REINICIAR LABORES</button>
+                </div>
+                <div id="break-form-container">
+                    <label style="font-size:11px; color:#aaa;">Selecciona motivo de salida:</label>
+                    <select id="sel-motivo-break">
+                        <option value="Salida a Comer">🍔 Salida a Comer</option>
+                        <option value="Entrega de Mercancía">🚚 Salida por Entrega</option>
+                        <option value="Venta / Ruta Exterior">💼 Venta en Ruta Exterior</option>
+                        <option value="Asunto Personal urgente">👤 Asunto Personal</option>
+                    </select>
+                    <button class="btn" style="background:#e67e22; margin-top:10px;" onclick="iniciarBreak()"><i class="fas fa-sign-out-alt"></i> REGISTRAR SALIDA EN BREAK</button>
+                </div>
+            </div>
+
+            {% if role.lower() in ['admin', 'creador'] %}
+            <div class="card" style="border-top: 4px solid #9b59b6; display:flex; flex-direction:column; height:35%;">
+                <h3 style="margin-top:0; color:#9b59b6;"><i class="fas fa-eye"></i> Tareas Asignadas (Admin)</h3>
+                <div id="lista-tareas-asignadas-admin" style="flex:1; overflow-y:auto; font-size:12px;"></div>
+            </div>
+            {% endif %}
+
+            <div class="card" style="border-top: 4px solid #3b82f6;">
+                <h3 style="margin-top:0; color:#3b82f6;"><i class="fas fa-paint-brush"></i> Personalización</h3>
+                <input list="fonts-lista" id="up-font" placeholder="Cambiar fuente del sistema...">
+                <datalist id="fonts-lista"><option value="'Segoe UI', sans-serif"><option value="'Courier New', monospace"><option value="Arial, sans-serif"><option value="Impact, fantasy"></datalist>
+                <button class="btn" style="margin-top:10px;" onclick="guardarPrefs()">APLICAR FUENTE</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const socket = io(); const miNombre = "{{ usuario }}";
+        const emitOrQueue = window.parent.emitOrQueue || function(e, d) { socket.emit(e, d); };
+        let misAlertas = []; let filtroActivo = 'pendientes'; let misCuentas = [];
+
+        socket.on('connect', () => { socket.emit('join', { nombre_equipo: "Terminal_Usuario" }); });
+        document.addEventListener("DOMContentLoaded", () => { filtrarArchivo('pendientes'); });
+
+        socket.on('init_data', (data) => {
+            if(data.me && data.me.prefs && data.me.prefs.font) document.getElementById('up-font').value = data.me.prefs.font;
+            if(data.alertas) { misAlertas = data.alertas; renderArchivo(); renderAdminAsignadas(); }
+            if(data.cuentas_emp) { misCuentas = data.cuentas_emp; renderCuentaPersonal(); }
+            if(data.breaks_usuarios && data.breaks_usuarios[miNombre]) { activarModoBreakUI(data.breaks_usuarios[miNombre].motivo); }
+        });
+        
+        socket.on('actualizar_alertas', (a) => { misAlertas = a; renderArchivo(); renderAdminAsignadas(); });
+        socket.on('actualizar_cuentas_emp', (c) => { misCuentas = c; renderCuentaPersonal(); });
+        socket.on('actualizar_breaks_global', (breaks) => { if(breaks[miNombre]) activarModoBreakUI(breaks[miNombre].motivo); else desactivarModoBreakUI(); });
+
+        // MOTOR ESTADO DE CUENTA
+        function renderCuentaPersonal() {
+            let list = document.getElementById('historial-cuenta-personal'); list.innerHTML = '';
+            let totalDeuda = 0;
+            misCuentas.slice().reverse().forEach(c => {
+                if(c.empleado === miNombre) {
+                    if(c.tipo === 'Cargo') totalDeuda += c.monto;
+                    else totalDeuda -= c.monto;
+                    
+                    let col = c.tipo === 'Cargo' ? '#e74c3c' : '#2ecc71';
+                    let icn = c.tipo === 'Cargo' ? 'fa-arrow-down' : 'fa-arrow-up';
+                    
+                    list.innerHTML += `<div style="background:rgba(255,255,255,0.03); padding:10px; margin-bottom:5px; border-left:4px solid ${col}; border-radius:4px; font-size:12px;">
+                        <span style="float:right; font-weight:bold; color:${col};">$${c.monto.toFixed(2)}</span>
+                        <i class="fas ${icn}" style="color:${col};"></i> <b>${c.concepto}</b><br>
+                        <small style="color:#aaa;">${c.fecha_hora}</small>
+                    </div>`;
+                }
+            });
+            document.getElementById('mi-saldo-ui').innerText = "$" + Math.max(0, totalDeuda).toFixed(2);
+        }
+
+        function iniciarBreak() { let mot = document.getElementById('sel-motivo-break').value; socket.emit('registrar_break_usuario', { motivo: mot }); }
+        function terminarBreak() { socket.emit('terminar_break_usuario'); }
+        function activarModoBreakUI(motivo) { document.getElementById('break-form-container').style.display = 'none'; document.getElementById('break-status-container').style.display = 'block'; document.getElementById('lbl-motivo-break').innerText = motivo; }
+        function desactivarModoBreakUI() { document.getElementById('break-form-container').style.display = 'block'; document.getElementById('break-status-container').style.display = 'none'; }
+
+        function filtrarArchivo(tipo) { filtroActivo = tipo; document.getElementById('tab-pend').style.background = tipo === 'pendientes' ? 'var(--accent)' : '#444'; document.getElementById('tab-fin').style.background = tipo === 'finalizadas' ? 'var(--accent)' : '#444'; renderArchivo(); }
+
+        function renderArchivo() {
+            let list = document.getElementById('archivo-tareas'); list.innerHTML = '';
+            let busqueda = document.getElementById('search-tareas').value.toLowerCase();
+            misAlertas.slice().reverse().forEach(a => {
+                let isDest = (a.destinatarios||[]).map(d=>d.toLowerCase()).includes(miNombre.toLowerCase()) || (a.destinatarios||[]).map(d=>d.toLowerCase()).includes('general');
+                if(isDest) {
+                    if(filtroActivo === 'pendientes' && a.atendido) return;
+                    if(filtroActivo === 'finalizadas' && !a.atendido) return;
+                    if(busqueda && !a.asunto.toLowerCase().includes(busqueda)) return;
+                    let est = a.atendido ? `<span style="color:#2ecc71;">✅ Finalizada (${a.hora_fin})</span>` : `<span style="color:#e74c3c;">⏳ Pendiente</span>`;
+                    list.innerHTML += `<div style="background:rgba(255,255,255,0.03); padding:12px; margin-bottom:8px; border-left:4px solid #3498db; border-radius:6px;"><strong>${a.asunto}</strong><br>Estado: ${est}</div>`;
+                }
+            });
+        }
+
+        function renderAdminAsignadas() {
+            let container = document.getElementById('lista-tareas-asignadas-admin'); if(!container) return; container.innerHTML = '';
+            misAlertas.slice().reverse().forEach(a => {
+                if(a.emisor === miNombre && a.destinatarios && !a.destinatarios.includes(miNombre)) {
+                    let est = a.atendido ? `<span style="color:#2ecc71;">✅ Finalizada</span>` : (a.aceptado_por ? `<span style="color:#3498db;">🛠 Proceso por ${a.aceptado_por}</span>` : `<span style="color:#f1c40f;">⏳ Pendiente</span>`);
+                    container.innerHTML += `<div style="padding:6px; background:rgba(0,0,0,0.2); margin-bottom:4px; border-radius:4px;"><b>${a.asunto}</b> [${est}]</div>`;
+                }
+            });
+        }
+        function guardarPrefs() { emitOrQueue('guardar_preferencias_usuario', { font: document.getElementById('up-font').value }); }
+    </script>
+</body>
+</html>
