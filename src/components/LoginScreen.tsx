@@ -1,16 +1,19 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Copy,
   KeyRound,
   Lock,
   Mail,
+  RefreshCw,
   Server,
   ShieldCheck,
   Sparkles,
   UserCheck,
   UserPlus,
+  Wifi,
 } from 'lucide-react';
 import { apiRequest, buildUploadUrl, setAuthToken, setCompanyToken } from '../lib/api';
 import { syncCompanyToCloud } from '../lib/cloudMirror';
@@ -18,12 +21,17 @@ import { googleSignIn } from '../lib/googleAuth';
 import { isOfflineNetworkError } from '../lib/offlineSync';
 import {
   buildApiUrl,
+  canAutoDiscoverLan,
+  discoverLanServers,
   getCustomServerBaseUrl,
   getEffectiveServerOrigin,
+  isElectronApp,
+  isNativeCapacitorApp,
   isNativeCapacitorLocalOrigin,
   MISSING_ANDROID_SERVER_MSG,
   setCustomServerBaseUrl,
   testServerConnection,
+  type DiscoveredServer,
 } from '../lib/serverConnection';
 import type { FiscalData, PublicCompany, PublicUser } from '../types/erp';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -140,14 +148,145 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated }) => 
   // Real-Time Server connection (for PC EXE & Android APK sync)
   const [serverOpen, setServerOpen] = useState(() => isNativeCapacitorLocalOrigin());
   const [serverUrlInput, setServerUrlInput] = useState(() => getCustomServerBaseUrl());
-  const [serverStatusMsg, setServerStatusMsg] = useState(() =>
-    isNativeCapacitorLocalOrigin()
-      ? 'Ingresa la IP de tu PC (ej. http://192.168.1.50:3000) o tu URL HTTPS antes de iniciar sesión.'
-      : ''
-  );
+  const [serverStatusMsg, setServerStatusMsg] = useState(() => {
+    if (!isNativeCapacitorLocalOrigin()) return '';
+    return canAutoDiscoverLan()
+      ? 'Buscando automáticamente tu PC CISTek ERP en el Wi-Fi...'
+      : 'Ingresa la IP de tu PC (ej. http://192.168.1.50:3000) o tu URL HTTPS antes de iniciar sesión.';
+  });
   const [serverStatusOk, setServerStatusOk] = useState(false);
   const [testingServer, setTestingServer] = useState(false);
   const [lanIps, setLanIps] = useState<string[]>([]);
+  const [discoveringLan, setDiscoveringLan] = useState(false);
+  const [discoveredServers, setDiscoveredServers] = useState<DiscoveredServer[]>([]);
+  const [copiedIp, setCopiedIp] = useState<string | null>(null);
+  const autoDiscoveryRanRef = useRef(false);
+  const discoveringLanRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  const connectToServer = useCallback(async (rawUrl: string) => {
+    const trimmed = rawUrl.trim();
+    if (trimmed) setServerUrlInput(trimmed);
+    setServerStatusMsg('');
+    setServerStatusOk(false);
+    setTestingServer(true);
+    try {
+      const result = await testServerConnection(trimmed);
+      if (!mountedRef.current) return;
+      if (!result.ok) {
+        setServerStatusOk(false);
+        setServerStatusMsg(
+          result.error || 'No se pudo contactar ese servidor. Verifica IP, puerto 3000 o HTTPS.'
+        );
+        return;
+      }
+      setCustomServerBaseUrl(trimmed ? result.origin : null);
+      setServerUrlInput(trimmed ? result.origin : '');
+      setLanIps(result.lanUrls || []);
+      setError('');
+      setServerStatusOk(true);
+      setServerStatusMsg(`Conectado correctamente a ${result.origin}`);
+      window.setTimeout(() => window.location.reload(), 300);
+    } finally {
+      if (mountedRef.current) setTestingServer(false);
+    }
+  }, []);
+
+  const handleDiscoverLan = useCallback(
+    async (autoConnectSingle = false) => {
+      if (discoveringLanRef.current || !canAutoDiscoverLan()) return;
+      discoveringLanRef.current = true;
+      setDiscoveringLan(true);
+      setServerOpen(true);
+      setServerStatusOk(false);
+      setServerStatusMsg('Buscando PC CISTek ERP en tu Wi-Fi...');
+      try {
+        const raw = await discoverLanServers(1800);
+        if (!mountedRef.current) return;
+        const results = isElectronApp() ? raw.filter((srv) => !srv.isSelf) : raw;
+        setDiscoveredServers(results);
+        if (autoConnectSingle && results.length === 1) {
+          setServerStatusOk(true);
+          setServerStatusMsg(`PC encontrada (${results[0].host}). Conectando...`);
+          discoveringLanRef.current = false;
+          setDiscoveringLan(false);
+          await connectToServer(results[0].url);
+          return;
+        }
+        if (results.length > 0) {
+          setServerStatusOk(true);
+          setServerStatusMsg(
+            results.length === 1
+              ? 'Se encontró CISTek ERP en tu Wi-Fi. Tócalo para conectar:'
+              : `Se encontraron ${results.length} equipos CISTek ERP en tu Wi-Fi. Elige tu PC:`
+          );
+        } else {
+          setServerStatusOk(false);
+          setServerStatusMsg(
+            'No se encontró ninguna PC en este Wi-Fi. Abre CISTek ERP en tu PC, verifica que estén en el mismo Wi-Fi y que el Firewall de Windows permita el puerto 3000 y UDP 41234, o escribe la IP/URL abajo.'
+          );
+        }
+      } finally {
+        discoveringLanRef.current = false;
+        if (mountedRef.current) setDiscoveringLan(false);
+      }
+    },
+    [connectToServer]
+  );
+
+  const handleCopyIp = async (ipUrl: string) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(ipUrl);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = ipUrl;
+        ta.setAttribute('readonly', '');
+        ta.className = 'fixed -left-[9999px] opacity-0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      setCopiedIp(ipUrl);
+      window.setTimeout(() => {
+        if (mountedRef.current) {
+          setCopiedIp((curr) => (curr === ipUrl ? null : curr));
+        }
+      }, 2000);
+    } catch {
+      // Ignore clipboard restrictions
+    }
+  };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (autoDiscoveryRanRef.current) return;
+    autoDiscoveryRanRef.current = true;
+
+    if (isNativeCapacitorLocalOrigin() && canAutoDiscoverLan()) {
+      void handleDiscoverLan(true);
+    }
+
+    if (!isNativeCapacitorApp()) {
+      fetch(`${getEffectiveServerOrigin()}/api/server-info`)
+        .then((r) =>
+          r.ok && (r.headers.get('content-type') || '').includes('application/json') ? r.json() : null
+        )
+        .then((d: { lanUrls?: string[] } | null) => {
+          if (mountedRef.current && Array.isArray(d?.lanUrls) && d.lanUrls.length > 0) {
+            setLanIps(d.lanUrls);
+          }
+        })
+        .catch(() => {});
+    }
+  }, [handleDiscoverLan]);
 
   useEffect(() => {
     let active = true;
@@ -731,29 +870,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated }) => 
     setStep('google_entry');
   };
 
-  const handleTestAndSaveServer = async () => {
-    const trimmed = serverUrlInput.trim();
-    setServerStatusMsg('');
-    setServerStatusOk(false);
-    setTestingServer(true);
-    try {
-      const result = await testServerConnection(trimmed);
-      if (!result.ok) {
-        setServerStatusOk(false);
-        setServerStatusMsg(
-          result.error || 'No se pudo contactar ese servidor. Verifica IP, puerto 3000 o HTTPS.'
-        );
-        return;
-      }
-      setCustomServerBaseUrl(trimmed ? result.origin : null);
-      setServerUrlInput(trimmed ? result.origin : '');
-      setLanIps(result.lanUrls || []);
-      setServerStatusOk(true);
-      setServerStatusMsg(`Conectado correctamente a ${result.origin}`);
-      window.setTimeout(() => window.location.reload(), 300);
-    } finally {
-      setTestingServer(false);
-    }
+  const handleTestAndSaveServer = async (overrideUrl?: string) => {
+    await connectToServer(typeof overrideUrl === 'string' ? overrideUrl : serverUrlInput);
   };
 
   if (loading) {
@@ -1390,6 +1508,36 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated }) => 
 
         {/* REAL-TIME SERVER SYNC CONFIG FOR PC EXE & ANDROID */}
         <div className="mt-5 border-t border-slate-200 pt-4 dark:border-slate-800">
+          {isElectronApp() && lanIps.length > 0 && !getCustomServerBaseUrl() && (
+            <div className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50/70 px-3 py-2 text-[11px] dark:border-blue-900/50 dark:bg-blue-950/30">
+              <div className="min-w-0">
+                <div className="font-semibold text-blue-700 dark:text-blue-300">
+                  IP para celulares (mismo Wi-Fi)
+                </div>
+                <div className="truncate font-mono text-slate-700 dark:text-slate-200">
+                  {lanIps[0]}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleCopyIp(lanIps[0])}
+                className="flex shrink-0 items-center gap-1 rounded-lg border border-blue-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-50 dark:border-blue-800 dark:bg-slate-900 dark:text-blue-300 dark:hover:bg-slate-800"
+              >
+                {copiedIp === lanIps[0] ? (
+                  <>
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                    <span>Copiado</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" />
+                    <span>Copiar</span>
+                  </>
+                )}
+              </button>
+            </div>
+          )}
+
           <button
             type="button"
             onClick={() => {
@@ -1417,17 +1565,91 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated }) => 
           {serverOpen && (
             <div className="mt-3 space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs dark:border-slate-800 dark:bg-slate-950">
               <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                Para trabajar todos los usuarios en tiempo real entre PC EXE y Android, ingresa la dirección del servidor central o IP local:
+                Para trabajar todos los usuarios en tiempo real entre PC EXE y Android, busca tu PC en el mismo Wi-Fi o ingresa la dirección del servidor:
               </p>
-              {lanIps.length > 0 && (
-                <div className="font-mono text-[11px] text-blue-600 dark:text-blue-400">
-                  IP local de este equipo: {lanIps.join(' · ')}
+
+              {canAutoDiscoverLan() && (
+                <button
+                  type="button"
+                  disabled={discoveringLan || testingServer}
+                  onClick={() => void handleDiscoverLan(false)}
+                  className="flex min-h-[38px] w-full items-center justify-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-60 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-950/70"
+                >
+                  {discoveringLan ? (
+                    <>
+                      <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                      <span>Buscando PC en mi Wi-Fi...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Wifi className="h-3.5 w-3.5" />
+                      <span>Buscar PC en mi Wi-Fi</span>
+                    </>
+                  )}
+                </button>
+              )}
+
+              {discoveredServers.length > 0 && (
+                <div className="space-y-1.5">
+                  {discoveredServers.map((srv) => (
+                    <button
+                      key={srv.url}
+                      type="button"
+                      disabled={testingServer}
+                      onClick={() => void handleTestAndSaveServer(srv.url)}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-white px-2.5 py-2 text-left transition hover:border-emerald-400 hover:bg-emerald-50/50 disabled:opacity-60 dark:border-emerald-900/50 dark:bg-slate-900 dark:hover:bg-emerald-950/30"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+                          {srv.host}
+                        </div>
+                        <div className="truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                          {srv.url} · v{srv.version}
+                        </div>
+                      </div>
+                      <span className="shrink-0 rounded-md bg-emerald-600 px-2 py-1 text-[10px] font-semibold text-white">
+                        Conectar
+                      </span>
+                    </button>
+                  ))}
                 </div>
               )}
+
+              {lanIps.length > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    IP local de este equipo:
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {lanIps.map((ipUrl) => (
+                      <button
+                        key={ipUrl}
+                        type="button"
+                        onClick={() => void handleCopyIp(ipUrl)}
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 font-mono text-[11px] text-blue-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-blue-400 dark:hover:bg-slate-800"
+                      >
+                        <span>{ipUrl}</span>
+                        {copiedIp === ipUrl ? (
+                          <CheckCircle2 className="h-3 w-3 text-emerald-500" />
+                        ) : (
+                          <Copy className="h-3 w-3 opacity-70" />
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <input
                 type="text"
                 value={serverUrlInput}
                 onChange={(e) => setServerUrlInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !testingServer) {
+                    e.preventDefault();
+                    void handleTestAndSaveServer();
+                  }
+                }}
                 placeholder="http://192.168.1.50:3000 o https://tu-erp.com"
                 className="min-h-[38px] w-full rounded-lg border border-slate-200 bg-white px-2.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
               />

@@ -510,4 +510,5 @@ export type ModuleKey =
   | 'gimnasio'
   | 'calendario'
   | 'contabilidad'
-  | 'admin';
+  | 'admin'
+  | 'actualizaciones';

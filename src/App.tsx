@@ -24,12 +24,15 @@ import {
   installAudioUnlockListener,
 } from './lib/soundCatalog';
 import { useOnlineStatus, usePWAInstall } from './lib/usePWAInstall';
+import { fetchLatestUpdates } from './lib/updater';
+import type { LatestUpdatesResponse } from './lib/updater';
 import { CalculatorModal } from './components/CalculatorModal';
 import { ChatPanel } from './components/ChatPanel';
 import { HelpdeskModal } from './components/HelpdeskModal';
 import { LoginScreen } from './components/LoginScreen';
 import { PreferencesModal } from './components/PreferencesModal';
 import { SidebarNav } from './components/SidebarNav';
+import { UpdateBanner } from './components/UpdateBanner';
 import { AccountingModule } from './modules/AccountingModule';
 import { AdminModule } from './modules/AdminModule';
 import { CalendarModule } from './modules/CalendarModule';
@@ -38,6 +41,7 @@ import { FilesModule } from './modules/FilesModule';
 import { GimnasioModule } from './modules/GimnasioModule';
 import { PosModule } from './modules/PosModule';
 import { RestaurantModule } from './modules/RestaurantModule';
+import { UpdatesModule } from './modules/UpdatesModule';
 import { UserPanelModule } from './modules/UserPanelModule';
 import type {
   AlertItem,
@@ -84,6 +88,8 @@ export default function App() {
   const [wakeLockActive, setWakeLockActive] = useState(false);
   const [pendingOfflineCount, setPendingOfflineCount] = useState(0);
   const [syncingOffline, setSyncingOffline] = useState(false);
+  const [latestUpdates, setLatestUpdates] = useState<LatestUpdatesResponse | null>(null);
+  const [canManageUpdates, setCanManageUpdates] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
@@ -165,8 +171,40 @@ export default function App() {
         (!isAdmin && !uMods.gimnasio && !uMods.gimnasio_coach && !uMods.gimnasio_cliente))
     ) {
       setActiveModule('inicio');
+    } else if (activeModule === 'actualizaciones' && !canManageUpdates) {
+      setActiveModule('inicio');
     }
-  }, [state, activeModule]);
+  }, [state, activeModule, canManageUpdates]);
+
+  const refreshLatestUpdates = useCallback(async () => {
+    if (!token || isNativeCapacitorLocalOrigin()) return;
+    try {
+      const info = await fetchLatestUpdates();
+      setLatestUpdates(info);
+      setCanManageUpdates(Boolean(info.canManage));
+    } catch {
+      // Ignore transient network errors when checking updates
+    }
+  }, [token]);
+
+  useEffect(() => {
+    if (!token) {
+      setLatestUpdates(null);
+      setCanManageUpdates(false);
+      return;
+    }
+    void refreshLatestUpdates();
+  }, [token, refreshLatestUpdates]);
+
+  useEffect(() => {
+    if (!token) return;
+    const mins = latestUpdates?.settings?.autoCheckIntervalMinutes ?? 10;
+    const intervalMs = Math.max(60_000, Math.min(24 * 60 * 60_000, mins * 60_000));
+    const timer = window.setInterval(() => {
+      if (navigator.onLine) void refreshLatestUpdates();
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [token, latestUpdates?.settings?.autoCheckIntervalMinutes, refreshLatestUpdates]);
 
   useEffect(() => {
     const handler = (ev: Event) => {
@@ -538,6 +576,27 @@ export default function App() {
                 tag: `chat-${msg.emisor}`,
               });
             }
+          } else if (event === 'sistema_actualizacion_disponible') {
+            const upd = payload as LatestUpdatesResponse;
+            if (upd && upd.latest) {
+              setLatestUpdates((prev) => ({
+                ...upd,
+                canManage: prev?.canManage ?? upd.canManage,
+              }));
+              if (upd.triggeredRelease) {
+                notify(
+                  `Nueva actualización v${upd.triggeredRelease.version}`,
+                  `Se publicó una versión para ${
+                    upd.triggeredRelease.platform === 'windows'
+                      ? 'PC Windows'
+                      : upd.triggeredRelease.platform === 'android'
+                      ? 'Android'
+                      : 'Web'
+                  }.`,
+                  'info'
+                );
+              }
+            }
           }
         } catch {
           // Ignore malformed ws frames
@@ -719,9 +778,11 @@ export default function App() {
         onOpenBreak={() => setBreakModalOpen(true)}
         onOpenHelpdesk={() => setHelpdeskOpen(true)}
         onLogout={handleLogout}
+        canManageUpdates={canManageUpdates}
       />
 
       <main className="min-w-0 flex-1 overflow-y-auto px-3 py-4 pb-24 sm:px-6 sm:py-6 lg:pb-8">
+        <UpdateBanner latestData={latestUpdates} onRefreshCheck={refreshLatestUpdates} />
         {!isOnline && (
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs font-semibold text-amber-700 dark:text-amber-300">
             <div className="flex items-center gap-2">
@@ -887,6 +948,13 @@ export default function App() {
               )
             }
             notify={notify}
+          />
+        )}
+
+        {activeModule === 'actualizaciones' && canManageUpdates && (
+          <UpdatesModule
+            notify={(title, msg, kind) => notify(title, msg, kind)}
+            onRefreshLatest={refreshLatestUpdates}
           />
         )}
       </main>

@@ -5,6 +5,7 @@ import {
   BookOpen,
   Calendar,
   Cloud,
+  CloudDownload,
   Coffee,
   Dumbbell,
   FolderOpen,
@@ -50,6 +51,7 @@ interface SidebarNavProps {
   onOpenBreak: () => void;
   onOpenHelpdesk: () => void;
   onLogout: () => void;
+  canManageUpdates?: boolean;
 }
 
 const DAYS = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
@@ -74,6 +76,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   onOpenBreak,
   onOpenHelpdesk,
   onLogout,
+  canManageUpdates = false,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
@@ -226,6 +229,14 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
       icon: Settings,
       visible: isAdmin && cMods.configuracion,
       pcColorClass: 'text-green-400',
+    },
+    {
+      key: 'actualizaciones',
+      label: 'Actualizaciones',
+      shortLabel: 'Updates',
+      icon: CloudDownload,
+      visible: canManageUpdates,
+      pcColorClass: 'text-sky-400',
     },
   ];
   const navItems = rawNavItems.filter((item) => item.visible);
@@ -650,16 +661,18 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
             <div className="my-2 border-b border-slate-200 dark:border-white/10" />
 
             {navItems
-              .filter((i) => !['inicio', 'gimnasio', 'usuario', 'contabilidad', 'admin'].includes(i.key))
+              .filter((i) => !['inicio', 'gimnasio', 'usuario', 'contabilidad', 'admin', 'actualizaciones'].includes(i.key))
               .map((item) => renderDesktopNavBtn(item.key, item.label, item.icon, item.pcColorClass))}
 
-            {isAdmin && (cMods.contabilidad || cMods.configuracion) && (
+            {(isAdmin && (cMods.contabilidad || cMods.configuracion) || canManageUpdates) && (
               <>
                 <div className="my-2 border-b border-slate-200 dark:border-white/10" />
-                {cMods.contabilidad &&
+                {isAdmin && cMods.contabilidad &&
                   renderDesktopNavBtn('contabilidad', 'Contabilidad', BookOpen, 'text-emerald-500 dark:text-emerald-400')}
-                {cMods.configuracion &&
+                {isAdmin && cMods.configuracion &&
                   renderDesktopNavBtn('admin', 'Configuración', Settings, 'text-green-600 dark:text-green-400')}
+                {canManageUpdates &&
+                  renderDesktopNavBtn('actualizaciones', 'Actualizaciones', CloudDownload, 'text-sky-500 dark:text-sky-400')}
               </>
             )}
 

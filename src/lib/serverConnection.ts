@@ -1,4 +1,4 @@
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 
 const SERVER_URL_STORAGE_KEY = 'cistek_sync_server_url';
 
@@ -91,7 +91,94 @@ export interface ServerTestResult {
   ok: boolean;
   origin: string;
   lanUrls: string[];
+  host?: string;
   error?: string;
+}
+
+export interface DiscoveredServer {
+  url: string;
+  host: string;
+  version: string;
+  isSelf?: boolean;
+}
+
+interface CistekDiscoveryPlugin {
+  discoverServers(options?: { timeoutMs?: number }): Promise<{ servers?: DiscoveredServer[] }>;
+}
+
+const CistekDiscovery = registerPlugin<CistekDiscoveryPlugin>('CistekDiscovery');
+
+export function canAutoDiscoverLan(): boolean {
+  if (isNativeCapacitorApp()) return true;
+  if (isElectronApp()) {
+    const bridge = (
+      window as unknown as {
+        cistekDesktop?: { discoverServers?: (timeoutMs?: number) => Promise<DiscoveredServer[]> };
+      }
+    ).cistekDesktop;
+    return typeof bridge?.discoverServers === 'function';
+  }
+  return false;
+}
+
+function sanitizeDiscoveredServers(items: unknown): DiscoveredServer[] {
+  if (!Array.isArray(items)) return [];
+  const seen = new Set<string>();
+  const result: DiscoveredServer[] = [];
+  for (const entry of items) {
+    if (!entry || typeof entry !== 'object') continue;
+    const raw = entry as Record<string, unknown>;
+    const rawUrl = typeof raw.url === 'string' ? normalizeBaseUrl(raw.url) : '';
+    if (!rawUrl) continue;
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+      if (!/^https?:$/i.test(parsed.protocol)) continue;
+    } catch {
+      continue;
+    }
+    if (seen.has(parsed.origin)) continue;
+    seen.add(parsed.origin);
+    const host =
+      typeof raw.host === 'string' && raw.host.trim()
+        ? raw.host.trim().slice(0, 64)
+        : parsed.hostname;
+    const version =
+      typeof raw.version === 'string' && raw.version.trim()
+        ? raw.version.trim().slice(0, 24)
+        : '3.0.0';
+    result.push({
+      url: parsed.origin,
+      host,
+      version,
+      isSelf: Boolean(raw.isSelf),
+    });
+  }
+  return result;
+}
+
+export async function discoverLanServers(timeoutMs = 1800): Promise<DiscoveredServer[]> {
+  const clampedMs = Math.max(700, Math.min(4000, Number(timeoutMs) || 1800));
+  try {
+    if (isNativeCapacitorApp()) {
+      const res = await CistekDiscovery.discoverServers({ timeoutMs: clampedMs });
+      return sanitizeDiscoveredServers(res?.servers);
+    }
+    if (isElectronApp()) {
+      const bridge = (
+        window as unknown as {
+          cistekDesktop?: { discoverServers?: (ms?: number) => Promise<DiscoveredServer[]> };
+        }
+      ).cistekDesktop;
+      if (typeof bridge?.discoverServers === 'function') {
+        const res = await bridge.discoverServers(clampedMs);
+        return sanitizeDiscoveredServers(res);
+      }
+    }
+  } catch {
+    // Ignore discovery failure; caller displays manual IP option
+  }
+  return [];
 }
 
 export async function testServerConnection(rawUrl: string, timeoutMs = 8000): Promise<ServerTestResult> {
@@ -134,7 +221,7 @@ export async function testServerConnection(rawUrl: string, timeoutMs = 8000): Pr
         error: `No se encontró un servidor CISTek ERP en ${parsed.origin}. Verifica la IP, el puerto 3000 o la URL HTTPS.`,
       };
     }
-    const data = (await res.json()) as { ok?: boolean; lanUrls?: string[] };
+    const data = (await res.json()) as { ok?: boolean; lanUrls?: string[]; host?: string };
     if (!data || data.ok !== true) {
       return {
         ok: false,
@@ -147,6 +234,7 @@ export async function testServerConnection(rawUrl: string, timeoutMs = 8000): Pr
       ok: true,
       origin: parsed.origin,
       lanUrls: Array.isArray(data.lanUrls) ? data.lanUrls : [],
+      host: typeof data.host === 'string' ? data.host : undefined,
     };
   } catch (err) {
     const isAbort = err instanceof DOMException && err.name === 'AbortError';

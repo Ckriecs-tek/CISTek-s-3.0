@@ -11,4 +11,13 @@ contextBridge.exposeInMainWorld('cistekDesktop', {
   retryBoot: () => {
     ipcRenderer.send('cistek-retry-boot');
   },
+  downloadAndInstallUpdate: (opts) => ipcRenderer.invoke('cistek-install-update', opts),
+  onUpdateProgress: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('cistek-update-progress', handler);
+    return () => ipcRenderer.removeListener('cistek-update-progress', handler);
+  },
+  relaunchApp: () => ipcRenderer.invoke('cistek-relaunch'),
+  discoverServers: (timeoutMs) => ipcRenderer.invoke('cistek-discover-servers', timeoutMs),
 });

@@ -3,7 +3,11 @@ const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
+const https = require('https');
+const crypto = require('crypto');
+const dgram = require('dgram');
 const net = require('net');
+const os = require('os');
 
 app.setAppUserModelId('com.cistek.erp');
 
@@ -354,12 +358,411 @@ ipcMain.handle('cistek-get-info', () => ({
   logPath: getLogPath(),
   dataDir: getDataDir(),
   version: app.getVersion(),
+  isPackaged: app.isPackaged,
+  isPortable: Boolean(process.env.PORTABLE_EXECUTABLE_FILE),
 }));
 
 ipcMain.on('cistek-retry-boot', () => {
   if (mainWindow && !mainWindow.isDestroyed()) {
     void bootAndLoad(mainWindow);
   }
+});
+
+let updateInProgress = false;
+const MAX_DESKTOP_UPDATE_BYTES = 600 * 1024 * 1024;
+const PORTABLE_SWAP_PS1 =
+  'param() ' +
+  '$oldPid = [int]$env:CISTEK_OLD_PID; ' +
+  '$src = $env:CISTEK_SRC; ' +
+  '$dst = $env:CISTEK_DST; ' +
+  'if (-not $src -or -not $dst) { exit 1 }; ' +
+  'for ($i = 0; $i -lt 60; $i++) { ' +
+  '  if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) { break }; ' +
+  '  Start-Sleep -Milliseconds 500; ' +
+  '}; ' +
+  'for ($j = 0; $j -lt 20; $j++) { ' +
+  '  try { Copy-Item -LiteralPath $src -Destination $dst -Force; break } ' +
+  '  catch { Start-Sleep -Milliseconds 500 } ' +
+  '}; ' +
+  'if (Test-Path -LiteralPath $dst) { Start-Process -FilePath $dst }';
+
+function sendUpdateProgress(payload) {
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('cistek-update-progress', payload);
+    }
+  } catch {
+    // Ignore renderer disposed
+  }
+}
+
+function isSafeUpdateUrl(rawUrl, requireDownloadPath) {
+  try {
+    const parsed = new URL(String(rawUrl || ''));
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (host === '169.254.169.254' || host.startsWith('169.254.') || host === 'metadata.google.internal') {
+      return false;
+    }
+    if (requireDownloadPath && !parsed.pathname.startsWith('/api/updates/download/')) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function downloadFileWithSha256(urlStr, destPath, redirectsLeft = 5) {
+  return new Promise((resolve, reject) => {
+    if (!isSafeUpdateUrl(urlStr, redirectsLeft === 5)) {
+      reject(new Error('URL de actualización no permitida.'));
+      return;
+    }
+    const parsed = new URL(urlStr);
+    const client = parsed.protocol === 'https:' ? https : http;
+    const req = client.get(
+      parsed,
+      {
+        headers: {
+          'User-Agent': `CISTek-ERP-Updater/${app.getVersion()}`,
+          Accept: 'application/octet-stream',
+        },
+        timeout: 60_000,
+      },
+      (res) => {
+        const status = res.statusCode || 0;
+        if (status >= 300 && status < 400 && res.headers.location && redirectsLeft > 0) {
+          res.resume();
+          const nextUrl = new URL(res.headers.location, parsed).toString();
+          downloadFileWithSha256(nextUrl, destPath, redirectsLeft - 1).then(resolve, reject);
+          return;
+        }
+        if (status !== 200) {
+          res.resume();
+          reject(new Error(`El servidor respondió con estado HTTP ${status} al descargar.`));
+          return;
+        }
+
+        const totalBytes = Number(res.headers['content-length'] || 0) || 0;
+        if (totalBytes > MAX_DESKTOP_UPDATE_BYTES) {
+          res.resume();
+          reject(new Error('El instalador excede el tamaño máximo permitido.'));
+          return;
+        }
+
+        const hash = crypto.createHash('sha256');
+        const out = fs.createWriteStream(destPath);
+        let receivedBytes = 0;
+        let firstTwoBytes = Buffer.alloc(0);
+        let lastEmit = 0;
+
+        const fail = (err) => {
+          res.destroy();
+          out.destroy();
+          try {
+            if (fs.existsSync(destPath)) fs.unlinkSync(destPath);
+          } catch {
+            // Ignore cleanup failure
+          }
+          reject(err);
+        };
+
+        res.on('data', (chunk) => {
+          if (firstTwoBytes.length < 2 && chunk.length > 0) {
+            firstTwoBytes = Buffer.concat([firstTwoBytes, chunk]).subarray(0, 2);
+          }
+          receivedBytes += chunk.length;
+          if (receivedBytes > MAX_DESKTOP_UPDATE_BYTES) {
+            fail(new Error('La descarga superó el límite máximo permitido.'));
+            return;
+          }
+          hash.update(chunk);
+          if (!out.write(chunk)) {
+            res.pause();
+            out.once('drain', () => res.resume());
+          }
+          const now = Date.now();
+          if (now - lastEmit >= 180 || (totalBytes > 0 && receivedBytes === totalBytes)) {
+            lastEmit = now;
+            const percent = totalBytes > 0 ? Math.min(100, Math.round((receivedBytes / totalBytes) * 100)) : 0;
+            sendUpdateProgress({
+              stage: 'downloading',
+              percent,
+              receivedBytes,
+              totalBytes,
+              message: `Descargando actualización... ${percent}%`,
+            });
+          }
+        });
+
+        res.on('end', () => {
+          out.end(() => {
+            resolve({
+              sha256: hash.digest('hex'),
+              receivedBytes,
+              isMz: Boolean(firstTwoBytes && firstTwoBytes.length >= 2 && firstTwoBytes[0] === 0x4d && firstTwoBytes[1] === 0x5a),
+            });
+          });
+        });
+
+        res.on('error', fail);
+        out.on('error', fail);
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error('Tiempo de espera agotado descargando la actualización.'));
+    });
+    req.on('error', reject);
+  });
+}
+
+ipcMain.handle('cistek-install-update', async (_event, opts) => {
+  if (updateInProgress) {
+    return { ok: false, error: 'Ya hay una actualización en progreso.' };
+  }
+  const url = String(opts?.url || '');
+  const expectedSha256 = String(opts?.sha256 || '').trim().toLowerCase();
+  const variant = opts?.variant === 'portable' ? 'portable' : 'setup';
+  const silent = opts?.silent !== false;
+  const rawName = String(opts?.fileName || 'CISTek-ERP-Update.exe');
+  const safeBase = path.basename(rawName).replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 80);
+  const safeName = safeBase.toLowerCase().endsWith('.exe') ? safeBase : `${safeBase}.exe`;
+
+  if (!isSafeUpdateUrl(url, true)) {
+    return { ok: false, error: 'La dirección de descarga no es válida.' };
+  }
+  if (!/^[a-f0-9]{64}$/.test(expectedSha256)) {
+    return { ok: false, error: 'Falta la huella criptográfica SHA-256 de la actualización.' };
+  }
+
+  const updatesDir = path.resolve(app.getPath('userData'), 'cistek-updates');
+  fs.mkdirSync(updatesDir, { recursive: true });
+  const destPath = path.resolve(updatesDir, `upd_${Date.now()}_${safeName}`);
+  if (!destPath.startsWith(updatesDir + path.sep)) {
+    return { ok: false, error: 'Ruta de destino inválida.' };
+  }
+
+  updateInProgress = true;
+  try {
+    sendUpdateProgress({
+      stage: 'downloading',
+      percent: 0,
+      receivedBytes: 0,
+      totalBytes: 0,
+      message: 'Iniciando descarga segura...',
+    });
+
+    const dl = await downloadFileWithSha256(url, destPath);
+
+    sendUpdateProgress({
+      stage: 'verifying',
+      percent: 100,
+      receivedBytes: dl.receivedBytes,
+      totalBytes: dl.receivedBytes,
+      message: 'Verificando integridad SHA-256 y firma PE...',
+    });
+
+    const a = Buffer.from(dl.sha256, 'hex');
+    const b = Buffer.from(expectedSha256, 'hex');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b) || !dl.isMz) {
+      try {
+        if (fs.existsSync(destPath)) fs.unlinkSync(destPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+      sendUpdateProgress({ stage: 'error', percent: 0, message: 'Verificación de integridad fallida.' });
+      return {
+        ok: false,
+        error: 'El archivo descargado no coincide con la verificación SHA-256 o no es un .exe válido. Fue descartado.',
+      };
+    }
+
+    if (process.platform !== 'win32' || !app.isPackaged) {
+      sendUpdateProgress({
+        stage: 'done',
+        percent: 100,
+        message: 'Descargado y verificado (modo desarrollo).',
+      });
+      return {
+        ok: true,
+        devMode: true,
+        filePath: destPath,
+        message: 'Instalador descargado y verificado. En Windows empaquetado se aplica automáticamente.',
+      };
+    }
+
+    sendUpdateProgress({
+      stage: 'installing',
+      percent: 100,
+      message: 'Aplicando actualización y reiniciando CISTek ERP...',
+    });
+
+    isQuitting = true;
+    stopEmbeddedServer();
+
+    const portableTarget = process.env.PORTABLE_EXECUTABLE_FILE
+      ? path.resolve(process.env.PORTABLE_EXECUTABLE_FILE)
+      : '';
+
+    if (
+      portableTarget &&
+      variant === 'portable' &&
+      portableTarget.toLowerCase().endsWith('.exe') &&
+      fs.existsSync(portableTarget)
+    ) {
+      const child = spawn(
+        'powershell.exe',
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', PORTABLE_SWAP_PS1],
+        {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+          shell: false,
+          env: {
+            ...process.env,
+            CISTEK_OLD_PID: String(process.pid),
+            CISTEK_SRC: destPath,
+            CISTEK_DST: portableTarget,
+          },
+        }
+      );
+      child.unref();
+    } else {
+      const args = silent ? ['/S', '--force-run'] : [];
+      const child = spawn(destPath, args, {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: silent,
+        shell: false,
+      });
+      child.unref();
+    }
+
+    setTimeout(() => {
+      app.exit(0);
+    }, 600);
+
+    return { ok: true, installing: true };
+  } catch (err) {
+    try {
+      if (fs.existsSync(destPath)) fs.unlinkSync(destPath);
+    } catch {
+      // Ignore cleanup failure
+    }
+    const msg = err && err.message ? err.message : 'Error al instalar la actualización.';
+    appendLog(`[UPDATE ERROR] ${msg}\n`);
+    sendUpdateProgress({ stage: 'error', percent: 0, message: msg });
+    return { ok: false, error: msg };
+  } finally {
+    updateInProgress = false;
+  }
+});
+
+ipcMain.handle('cistek-relaunch', () => {
+  isQuitting = true;
+  stopEmbeddedServer();
+  app.relaunch();
+  app.exit(0);
+  return true;
+});
+
+function getLocalIpv4Broadcasts() {
+  const selfIps = new Set(['127.0.0.1']);
+  const broadcasts = new Set(['255.255.255.255']);
+  const nets = os.networkInterfaces();
+  for (const name of Object.keys(nets)) {
+    for (const ni of nets[name] || []) {
+      if (ni.family !== 'IPv4' || ni.internal || ni.address.startsWith('169.254.')) continue;
+      selfIps.add(ni.address);
+      if (ni.netmask) {
+        const ipParts = ni.address.split('.').map(Number);
+        const maskParts = ni.netmask.split('.').map(Number);
+        if (ipParts.length === 4 && maskParts.length === 4) {
+          const bcast = ipParts.map((p, i) => (p | (~maskParts[i] & 255))).join('.');
+          broadcasts.add(bcast);
+        }
+      }
+    }
+  }
+  return { selfIps, broadcasts: Array.from(broadcasts) };
+}
+
+ipcMain.handle('cistek-discover-servers', (_event, timeoutMs = 1800) => {
+  const clampedMs = Math.max(600, Math.min(4000, Number(timeoutMs) || 1800));
+  return new Promise((resolve) => {
+    const found = new Map();
+    const { selfIps, broadcasts } = getLocalIpv4Broadcasts();
+    let sock;
+    try {
+      sock = dgram.createSocket('udp4');
+    } catch {
+      resolve([]);
+      return;
+    }
+
+    const finish = () => {
+      try {
+        sock.close();
+      } catch {
+        // Ignore
+      }
+      resolve(Array.from(found.values()));
+    };
+
+    const timer = setTimeout(finish, clampedMs);
+    let pingTimer = null;
+
+    sock.on('error', () => {
+      clearTimeout(timer);
+      if (pingTimer) clearTimeout(pingTimer);
+      finish();
+    });
+
+    sock.on('message', (msg, rinfo) => {
+      try {
+        const data = JSON.parse(msg.toString('utf8'));
+        if (!data || data.app !== 'cistek-erp') return;
+        const port = Number(data.port) || 3000;
+        const ip = rinfo.address;
+        const url = `http://${ip}:${port}`;
+        if (!found.has(url)) {
+          found.set(url, {
+            url,
+            host: String(data.host || ip).slice(0, 64),
+            version: String(data.version || '3.0.0').slice(0, 24),
+            isSelf: selfIps.has(ip),
+          });
+        }
+      } catch {
+        // Ignore malformed UDP replies
+      }
+    });
+
+    const sendPing = () => {
+      const payload = Buffer.from('CISTEK_ERP_DISCOVER', 'utf8');
+      for (const addr of broadcasts) {
+        try {
+          sock.send(payload, 0, payload.length, 41234, addr);
+        } catch {
+          // Ignore send failure
+        }
+      }
+    };
+
+    sock.bind(0, '0.0.0.0', () => {
+      try {
+        sock.setBroadcast(true);
+        sendPing();
+        pingTimer = setTimeout(sendPing, 600);
+      } catch {
+        clearTimeout(timer);
+        if (pingTimer) clearTimeout(pingTimer);
+        finish();
+      }
+    });
+  });
 });
 
 async function bootAndLoad(win) {

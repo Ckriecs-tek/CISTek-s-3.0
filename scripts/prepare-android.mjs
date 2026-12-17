@@ -32,6 +32,9 @@ const permissions = [
   'android.permission.CAMERA',
   'android.permission.RECORD_AUDIO',
   'android.permission.MODIFY_AUDIO_SETTINGS',
+  'android.permission.REQUEST_INSTALL_PACKAGES',
+  'android.permission.ACCESS_WIFI_STATE',
+  'android.permission.CHANGE_WIFI_MULTICAST_STATE',
 ];
 
 const missingPerms = permissions
@@ -94,6 +97,31 @@ fs.writeFileSync(
   'utf8'
 );
 
+// 2b. file_paths.xml (ensure FileProvider exposes cache/cistek-updates for APK installer)
+const filePathsPath = path.join(xmlDir, 'file_paths.xml');
+if (fs.existsSync(filePathsPath)) {
+  let fpXml = fs.readFileSync(filePathsPath, 'utf8');
+  if (!fpXml.includes('cistek-updates')) {
+    fpXml = fpXml.replace(
+      '</paths>',
+      '    <cache-path name="cistek_updates" path="cistek-updates/" />\n</paths>'
+    );
+    fs.writeFileSync(filePathsPath, fpXml, 'utf8');
+  }
+} else {
+  fs.writeFileSync(
+    filePathsPath,
+    `<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <external-path name="my_images" path="." />
+    <cache-path name="my_cache_images" path="." />
+    <cache-path name="cistek_updates" path="cistek-updates/" />
+</paths>
+`,
+    'utf8'
+  );
+}
+
 // 3. MainActivity.java (lock-screen alerts + safe-area & IME insets)
 function findMainActivity(dir) {
   if (!fs.existsSync(dir)) return null;
@@ -133,6 +161,8 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        registerPlugin(CistekUpdaterPlugin.class);
+        registerPlugin(CistekDiscoveryPlugin.class);
         super.onCreate(savedInstanceState);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
@@ -166,7 +196,423 @@ public class MainActivity extends BridgeActivity {
 `;
 
 fs.writeFileSync(mainActivityPath, mainActivitySource, 'utf8');
-console.log(`[prepare-android] MainActivity.java actualizado (${pkgName}).`);
+
+// 3b. Native CistekUpdaterPlugin.java (downloads APK, verifies SHA-256, opens Android installer)
+const updaterPluginSource = `package ${pkgName};
+
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.provider.Settings;
+import androidx.core.content.FileProvider;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.security.MessageDigest;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+@CapacitorPlugin(name = "CistekUpdater")
+public class CistekUpdaterPlugin extends Plugin {
+    private static final long MAX_APK_BYTES = 500L * 1024L * 1024L;
+    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private volatile boolean busy = false;
+
+    @PluginMethod
+    public void getAppInfo(PluginCall call) {
+        try {
+            Context ctx = getContext();
+            PackageInfo info = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
+            long code = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? info.getLongVersionCode()
+                : info.versionCode;
+            JSObject ret = new JSObject();
+            ret.put("packageName", ctx.getPackageName());
+            ret.put("versionName", info.versionName != null ? info.versionName : "3.0.0");
+            ret.put("versionCode", code);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("No se pudo leer la información de la app: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void canInstallPackages(PluginCall call) {
+        boolean granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+            || getContext().getPackageManager().canRequestPackageInstalls();
+        JSObject ret = new JSObject();
+        ret.put("granted", granted);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void openInstallSettings(PluginCall call) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent intent = new Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + getContext().getPackageName())
+                );
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(intent);
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("No se pudo abrir la configuración de instalación: " + e.getMessage());
+        }
+    }
+
+    private void emitProgress(String stage, int percent, long received, long total, String message) {
+        JSObject data = new JSObject();
+        data.put("stage", stage);
+        data.put("percent", percent);
+        data.put("receivedBytes", received);
+        data.put("totalBytes", total);
+        data.put("message", message);
+        notifyListeners("updateProgress", data, true);
+    }
+
+    private static byte[] hexToBytes(String hex) {
+        int len = hex.length();
+        byte[] out = new byte[len / 2];
+        for (int i = 0; i < len; i += 2) {
+            int hi = Character.digit(hex.charAt(i), 16);
+            int lo = Character.digit(hex.charAt(i + 1), 16);
+            if (hi < 0 || lo < 0) return null;
+            out[i / 2] = (byte) ((hi << 4) + lo);
+        }
+        return out;
+    }
+
+    @PluginMethod
+    public void downloadAndInstall(PluginCall call) {
+        if (busy) {
+            call.reject("Ya hay una descarga de actualización en progreso.");
+            return;
+        }
+        final String rawUrl = call.getString("url", "");
+        final String expectedHex = call.getString("sha256", "").trim().toLowerCase(Locale.ROOT);
+        final String rawFileName = call.getString("fileName", "CISTek-ERP-update.apk");
+
+        if (expectedHex.length() != 64 || hexToBytes(expectedHex) == null) {
+            call.reject("Falta la huella SHA-256 válida del APK.");
+            return;
+        }
+
+        final URL targetUrl;
+        try {
+            targetUrl = new URL(rawUrl);
+            String proto = targetUrl.getProtocol().toLowerCase(Locale.ROOT);
+            String path = targetUrl.getPath();
+            String host = targetUrl.getHost().toLowerCase(Locale.ROOT);
+            if ((!"http".equals(proto) && !"https".equals(proto))
+                || path == null
+                || !path.startsWith("/api/updates/download/")
+                || "169.254.169.254".equals(host)) {
+                call.reject("URL de descarga no permitida.");
+                return;
+            }
+        } catch (Exception e) {
+            call.reject("URL de descarga inválida.");
+            return;
+        }
+
+        final String baseName = new File(rawFileName).getName().replaceAll("[^a-zA-Z0-9_.-]", "_");
+        final String safeFileName = baseName.toLowerCase(Locale.ROOT).endsWith(".apk")
+            ? baseName
+            : baseName + ".apk";
+
+        busy = true;
+        executor.execute(() -> {
+            File apkFile = null;
+            HttpURLConnection conn = null;
+            try {
+                Context ctx = getContext();
+                File updatesDir = new File(ctx.getCacheDir(), "cistek-updates");
+                if (!updatesDir.exists() && !updatesDir.mkdirs()) {
+                    throw new Exception("No se pudo crear la carpeta temporal de actualizaciones.");
+                }
+                apkFile = new File(updatesDir, "upd_" + System.currentTimeMillis() + "_" + safeFileName);
+                String canonicalDir = updatesDir.getCanonicalPath() + File.separator;
+                if (!apkFile.getCanonicalPath().startsWith(canonicalDir)) {
+                    throw new Exception("Ruta de archivo inválida.");
+                }
+
+                emitProgress("downloading", 0, 0, 0, "Descargando APK verificado...");
+
+                URL current = targetUrl;
+                int status = 0;
+                for (int r = 0; r < 5; r++) {
+                    conn = (HttpURLConnection) current.openConnection();
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setConnectTimeout(20000);
+                    conn.setReadTimeout(60000);
+                    conn.setRequestProperty("Accept", "application/vnd.android.package-archive");
+                    status = conn.getResponseCode();
+                    if (status >= 300 && status < 400) {
+                        String loc = conn.getHeaderField("Location");
+                        conn.disconnect();
+                        if (loc == null || loc.isEmpty()) break;
+                        current = new URL(current, loc);
+                        String p = current.getProtocol().toLowerCase(Locale.ROOT);
+                        String rh = current.getHost().toLowerCase(Locale.ROOT);
+                        if ((!"http".equals(p) && !"https".equals(p))
+                            || rh.startsWith("169.254.")
+                            || "metadata.google.internal".equals(rh)) {
+                            throw new Exception("Redirección no permitida.");
+                        }
+                        continue;
+                    }
+                    break;
+                }
+                if (conn == null || status != 200) {
+                    throw new Exception("El servidor respondió con estado HTTP " + status);
+                }
+
+                long total = conn.getContentLengthLong();
+                if (total > MAX_APK_BYTES) {
+                    throw new Exception("El archivo APK excede el tamaño máximo permitido.");
+                }
+
+                MessageDigest digest = MessageDigest.getInstance("SHA-256");
+                long received = 0;
+                long lastEmit = 0;
+                byte[] buffer = new byte[32768];
+                try (InputStream in = conn.getInputStream();
+                     FileOutputStream out = new FileOutputStream(apkFile)) {
+                    int n;
+                    while ((n = in.read(buffer)) != -1) {
+                        received += n;
+                        if (received > MAX_APK_BYTES) {
+                            throw new Exception("La descarga superó el tamaño máximo permitido.");
+                        }
+                        digest.update(buffer, 0, n);
+                        out.write(buffer, 0, n);
+                        long now = System.currentTimeMillis();
+                        if (now - lastEmit >= 200 || (total > 0 && received == total)) {
+                            lastEmit = now;
+                            int pct = total > 0 ? (int) Math.min(100, (received * 100) / total) : 0;
+                            emitProgress("downloading", pct, received, Math.max(total, 0),
+                                "Descargando actualización... " + pct + "%");
+                        }
+                    }
+                }
+
+                emitProgress("verifying", 100, received, received, "Verificando integridad SHA-256...");
+                byte[] actual = digest.digest();
+                byte[] expected = hexToBytes(expectedHex);
+                if (expected == null || !MessageDigest.isEqual(actual, expected)) {
+                    throw new Exception("La verificación SHA-256 falló. El APK fue descartado.");
+                }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    && !ctx.getPackageManager().canRequestPackageInstalls()) {
+                    emitProgress("permission", 100, received, received,
+                        "Activa 'Permitir desde esta fuente' y toca Instalar.");
+                    Intent permIntent = new Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + ctx.getPackageName())
+                    );
+                    permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(permIntent);
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    ret.put("needsPermission", true);
+                    ret.put("filePath", apkFile.getAbsolutePath());
+                    call.resolve(ret);
+                    return;
+                }
+
+                emitProgress("installing", 100, received, received, "Abriendo instalador de Android...");
+                Uri contentUri = FileProvider.getUriForFile(
+                    ctx,
+                    ctx.getPackageName() + ".fileprovider",
+                    apkFile
+                );
+                Intent installIntent = new Intent(Intent.ACTION_VIEW);
+                installIntent.setDataAndType(contentUri, "application/vnd.android.package-archive");
+                installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(installIntent);
+
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("installing", true);
+                call.resolve(ret);
+            } catch (Exception e) {
+                if (apkFile != null && apkFile.exists()) {
+                    apkFile.delete();
+                }
+                String msg = e.getMessage() != null ? e.getMessage() : "Error al actualizar.";
+                emitProgress("error", 0, 0, 0, msg);
+                call.reject(msg);
+            } finally {
+                if (conn != null) conn.disconnect();
+                busy = false;
+            }
+        });
+    }
+}
+`;
+
+const updaterPluginPath = path.join(path.dirname(mainActivityPath), 'CistekUpdaterPlugin.java');
+fs.writeFileSync(updaterPluginPath, updaterPluginSource, 'utf8');
+
+// 3c. Native CistekDiscoveryPlugin.java (auto-finds CISTek ERP PC on the same Wi-Fi via UDP 41234)
+const discoveryPluginSource = `package ${pkgName};
+
+import android.content.Context;
+import android.net.wifi.WifiManager;
+import com.getcapacitor.JSArray;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
+import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.util.Enumeration;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import org.json.JSONObject;
+
+@CapacitorPlugin(name = "CistekDiscovery")
+public class CistekDiscoveryPlugin extends Plugin {
+    private static final int DISCOVERY_PORT = 41234;
+    private static final String PROBE = "CISTEK_ERP_DISCOVER";
+    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+
+    private Set<InetAddress> collectBroadcasts() {
+        Set<InetAddress> set = new HashSet<>();
+        try {
+            set.add(InetAddress.getByName("255.255.255.255"));
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                NetworkInterface ni = ifaces.nextElement();
+                if (!ni.isUp() || ni.isLoopback()) continue;
+                for (InterfaceAddress ia : ni.getInterfaceAddresses()) {
+                    InetAddress bcast = ia.getBroadcast();
+                    if (bcast != null) set.add(bcast);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return set;
+    }
+
+    @PluginMethod
+    public void discoverServers(PluginCall call) {
+        int rawTimeout = call.getInt("timeoutMs", 1800);
+        final int timeoutMs = Math.max(700, Math.min(4000, rawTimeout));
+
+        executor.execute(() -> {
+            WifiManager.MulticastLock lock = null;
+            DatagramSocket socket = null;
+            Map<String, JSObject> found = new LinkedHashMap<>();
+            try {
+                Context ctx = getContext();
+                WifiManager wm = (WifiManager) ctx.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wm != null) {
+                    lock = wm.createMulticastLock("cistek_erp_discovery");
+                    lock.setReferenceCounted(false);
+                    lock.acquire();
+                }
+
+                socket = new DatagramSocket();
+                socket.setBroadcast(true);
+                socket.setSoTimeout(350);
+
+                byte[] probeBytes = PROBE.getBytes(StandardCharsets.UTF_8);
+                Set<InetAddress> targets = collectBroadcasts();
+                long start = System.currentTimeMillis();
+                long deadline = start + timeoutMs;
+                boolean secondPingSent = false;
+
+                for (InetAddress addr : targets) {
+                    try {
+                        socket.send(new DatagramPacket(probeBytes, probeBytes.length, addr, DISCOVERY_PORT));
+                    } catch (Exception ignored) {
+                    }
+                }
+
+                byte[] recvBuf = new byte[2048];
+                while (System.currentTimeMillis() < deadline) {
+                    if (!secondPingSent && System.currentTimeMillis() - start >= 600) {
+                        secondPingSent = true;
+                        for (InetAddress addr : targets) {
+                            try {
+                                socket.send(new DatagramPacket(probeBytes, probeBytes.length, addr, DISCOVERY_PORT));
+                            } catch (Exception ignored) {
+                            }
+                        }
+                    }
+                    try {
+                        DatagramPacket packet = new DatagramPacket(recvBuf, recvBuf.length);
+                        socket.receive(packet);
+                        String text = new String(packet.getData(), packet.getOffset(), packet.getLength(), StandardCharsets.UTF_8);
+                        JSONObject json = new JSONObject(text);
+                        if (!"cistek-erp".equals(json.optString("app"))) continue;
+                        int port = json.optInt("port", 3000);
+                        String ip = packet.getAddress() != null ? packet.getAddress().getHostAddress() : "";
+                        if (ip == null || ip.isEmpty()) continue;
+                        String url = "http://" + ip + ":" + port;
+                        if (!found.containsKey(url)) {
+                            JSObject item = new JSObject();
+                            item.put("url", url);
+                            item.put("host", json.optString("host", ip));
+                            item.put("version", json.optString("version", "3.0.0"));
+                            found.put(url, item);
+                        }
+                    } catch (SocketTimeoutException ignored) {
+                    } catch (Exception ignored) {
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (socket != null) {
+                    try { socket.close(); } catch (Exception ignored) {}
+                }
+                if (lock != null && lock.isHeld()) {
+                    try { lock.release(); } catch (Exception ignored) {}
+                }
+            }
+
+            JSArray arr = new JSArray();
+            for (JSObject item : found.values()) {
+                arr.put(item);
+            }
+            JSObject ret = new JSObject();
+            ret.put("servers", arr);
+            call.resolve(ret);
+        });
+    }
+}
+`;
+
+const discoveryPluginPath = path.join(path.dirname(mainActivityPath), 'CistekDiscoveryPlugin.java');
+fs.writeFileSync(discoveryPluginPath, discoveryPluginSource, 'utf8');
+console.log(`[prepare-android] MainActivity, CistekUpdaterPlugin y CistekDiscoveryPlugin actualizados (${pkgName}).`);
 
 // 4. Gradle alignment (Kotlin 2.2.20 for @capacitor/local-notifications@8.x + proguard-optimize + heap)
 const rootGradlePath = path.join(ANDROID_DIR, 'build.gradle');

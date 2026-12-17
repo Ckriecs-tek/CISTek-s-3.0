@@ -1,6 +1,7 @@
 import dotenv from 'dotenv';
 import 'dotenv/config';
 import crypto from 'crypto';
+import dgram from 'dgram';
 import fs from 'fs';
 import http from 'http';
 import os from 'os';
@@ -56,6 +57,30 @@ import {
   isCreatorEmail,
 } from './server/auth.ts';
 import type { AuthedRequest } from './server/auth.ts';
+import {
+  MAX_RELEASE_BYTES,
+  RELEASES_DIR,
+  RELEASES_TMP_DIR,
+  WEB_RELEASES_DIR,
+  cleanupTempUploads,
+  compareVersions,
+  computeFileSha256,
+  ensureReleaseDirs,
+  extractWebBundleToDir,
+  getActiveWebDistDir,
+  getAppPackageVersion,
+  loadReleasesManifest,
+  normalizeVersion,
+  saveReleasesManifest,
+  scanReleasePackage,
+  toPublicRelease,
+  versionToCode,
+} from './server/updater.ts';
+import type {
+  ReleasePlatform,
+  ReleaseVariant,
+  SystemReleaseRecord,
+} from './server/updater.ts';
 import type {
   AccountLedgerEntry,
   AccountingExpense,
@@ -280,6 +305,7 @@ function buildRentaAndModules(
 }
 
 bootstrapDataDirs();
+cleanupTempUploads();
 ensureMasterCompanyRecord();
 
 const CREATOR_MODULES = {
@@ -453,15 +479,20 @@ app.get('/api/server-info', (_req, res) => {
       }
     }
   }
+  const activeWeb = getActiveWebDistDir();
   res.json({
     ok: true,
     port,
+    host: os.hostname(),
     lanUrls,
     connectedClients: wss.clients.size,
+    version: getAppPackageVersion(),
+    activeWebVersion: activeWeb.version,
   });
 });
 
 const server = http.createServer(app);
+server.requestTimeout = 15 * 60 * 1000;
 const wss = new WebSocketServer({ noServer: true });
 
 server.on('upgrade', (req, socket, head) => {
@@ -501,6 +532,16 @@ function broadcastToUser(companyId: string, username: string, event: string, pay
   for (const client of wss.clients) {
     const cs = client as ClientSocket;
     if (cs.readyState === WebSocket.OPEN && cs.companyId === companyId && cs.username === username) {
+      cs.send(msg);
+    }
+  }
+}
+
+function broadcastToAll(event: string, payload: unknown): void {
+  const msg = JSON.stringify({ event, payload });
+  for (const client of wss.clients) {
+    const cs = client as ClientSocket;
+    if (cs.readyState === WebSocket.OPEN) {
       cs.send(msg);
     }
   }
@@ -708,7 +749,7 @@ app.get('/api/auth/status', (_req, res) => {
     envConfigured: Boolean(process.env.MASTER_ADMIN_PASSWORD?.trim()),
     defaultCreatorEmail,
     creatorEmails: getCreatorEmails(),
-    version: '3.0.0',
+    version: getAppPackageVersion(),
   });
 });
 
@@ -4447,6 +4488,576 @@ app.post('/api/master/generate-key', requireMasterCreator, (req, res) => {
   res.json({ key });
 });
 
+// ==========================================
+// SYSTEM UPDATES & AUTO-DEPLOY (CREATOR ONLY)
+// ==========================================
+const ALLOWED_RELEASE_EXT = new Set(['.apk', '.exe', '.zip']);
+const RELEASE_ID_REGEX = /^rel_[a-zA-Z0-9_-]{6,64}$/;
+
+const releaseStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => {
+    try {
+      ensureReleaseDirs();
+      cb(null, RELEASES_TMP_DIR);
+    } catch (err) {
+      cb(err as Error, RELEASES_TMP_DIR);
+    }
+  },
+  filename: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const safeExt = ALLOWED_RELEASE_EXT.has(ext) ? ext : '.bin';
+    const token = crypto.randomBytes(8).toString('hex');
+    cb(null, `upload_${Date.now()}_${token}${safeExt}`);
+  },
+});
+
+const releaseMulter = multer({
+  storage: releaseStorage,
+  limits: { fileSize: MAX_RELEASE_BYTES, files: 1 },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    if (!ALLOWED_RELEASE_EXT.has(ext)) {
+      cb(new Error('Formato no permitido. Solo se aceptan .apk (Android), .exe (Windows) o .zip (paquete web).'));
+      return;
+    }
+    cb(null, true);
+  },
+});
+
+function handleReleaseUpload(req: AuthedRequest, res: express.Response, next: express.NextFunction): void {
+  releaseMulter.single('file')(req, res, (err: unknown) => {
+    if (!err) {
+      next();
+      return;
+    }
+    const e = err as { code?: string; message?: string };
+    if (e.code === 'LIMIT_FILE_SIZE') {
+      res.status(413).json({
+        error: `El archivo supera el límite permitido de ${Math.round(MAX_RELEASE_BYTES / (1024 * 1024))} MB.`,
+      });
+      return;
+    }
+    res.status(400).json({ error: e.message || 'No se pudo recibir el archivo de actualización.' });
+  });
+}
+
+let cachedStaticDist: { dir: string; handler: express.RequestHandler } | null = null;
+function invalidateStaticDistCache(): void {
+  cachedStaticDist = null;
+}
+
+function buildPublicLatestPayload() {
+  const manifest = loadReleasesManifest();
+  const findActive = (platform: ReleasePlatform) => {
+    const id = manifest.active[platform];
+    if (!id) return null;
+    const rec = manifest.releases.find((r) => r.id === id && r.platform === platform);
+    if (!rec) return null;
+    try {
+      const diskPath = resolveInside(RELEASES_DIR, path.basename(rec.fileName));
+      if (!fs.existsSync(diskPath)) return null;
+    } catch {
+      return null;
+    }
+    return toPublicRelease(rec);
+  };
+  const activeWeb = getActiveWebDistDir();
+  return {
+    serverVersion: getAppPackageVersion(),
+    activeWebVersion: activeWeb.version,
+    activeWebReleaseId: activeWeb.releaseId,
+    updatedAt: manifest.updatedAt,
+    settings: manifest.settings,
+    latest: {
+      windows: findActive('windows'),
+      android: findActive('android'),
+      web: findActive('web'),
+    },
+  };
+}
+
+function activateReleaseRecord(
+  manifest: ReturnType<typeof loadReleasesManifest>,
+  target: SystemReleaseRecord
+): void {
+  if (target.platform === 'web') {
+    const zipPath = resolveInside(RELEASES_DIR, path.basename(target.fileName));
+    if (!fs.existsSync(zipPath)) {
+      throw new Error('El archivo ZIP de esta versión ya no existe en el servidor.');
+    }
+    extractWebBundleToDir(zipPath, target.id);
+    invalidateStaticDistCache();
+  }
+  const nowIso = new Date().toISOString();
+  for (const r of manifest.releases) {
+    if (r.platform === target.platform && r.id !== target.id && r.status === 'active') {
+      r.status = 'archived';
+    }
+  }
+  target.status = 'active';
+  target.publishedAt = target.publishedAt || nowIso;
+  manifest.active[target.platform] = target.id;
+}
+
+app.get('/api/updates/latest', (req, res) => {
+  const payload = buildPublicLatestPayload();
+  const auth = verifyToken(extractBearerToken(req));
+  const canManage = Boolean(
+    auth &&
+      auth.type === 'user' &&
+      auth.companyId === 'master' &&
+      auth.role === 'creador' &&
+      isCreatorEmail(auth.email)
+  );
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ...payload, canManage });
+});
+
+app.get('/api/updates/releases', requireCkriecsSuperAdmin, (_req, res) => {
+  const manifest = loadReleasesManifest();
+  const activeWeb = getActiveWebDistDir();
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    serverVersion: getAppPackageVersion(),
+    isProduction: process.env.NODE_ENV === 'production',
+    activeWebVersion: activeWeb.version,
+    activeWebReleaseId: activeWeb.releaseId,
+    maxUploadMb: Math.round(MAX_RELEASE_BYTES / (1024 * 1024)),
+    connectedClients: wss.clients.size,
+    manifest,
+  });
+});
+
+app.post(
+  '/api/updates/upload',
+  requireCkriecsSuperAdmin,
+  handleReleaseUpload,
+  async (req: AuthedRequest, res) => {
+    const file = req.file;
+    if (!file) {
+      res.status(400).json({ error: 'Selecciona un archivo .apk, .exe o .zip para subir.' });
+      return;
+    }
+    const tmpPath = file.path;
+    const cleanupTmp = () => {
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+    };
+
+    try {
+      const originalName = path.basename(file.originalname || 'actualizacion');
+      const scan = scanReleasePackage(tmpPath, originalName);
+      const sha256 = await computeFileSha256(tmpPath);
+
+      const body = (req.body || {}) as {
+        version?: string;
+        versionCode?: string;
+        notes?: string;
+        variant?: string;
+        mandatory?: string | boolean;
+        publishNow?: string | boolean;
+      };
+
+      const manualVersion = normalizeVersion(body.version);
+      const finalVersion = manualVersion || scan.detectedVersion || '';
+      if (!finalVersion) {
+        cleanupTmp();
+        res.status(400).json({
+          error:
+            'No se pudo detectar automáticamente la versión dentro del archivo. Escribe la versión (ej. 3.1.0) e inténtalo de nuevo.',
+          scan,
+        });
+        return;
+      }
+
+      const parsedCode = body.versionCode ? parseInt(String(body.versionCode), 10) : NaN;
+      const finalVersionCode =
+        Number.isFinite(parsedCode) && parsedCode > 0
+          ? parsedCode
+          : scan.detectedVersionCode && !manualVersion
+          ? scan.detectedVersionCode
+          : versionToCode(finalVersion);
+
+      const allowedVariants: ReleaseVariant[] =
+        scan.detectedPlatform === 'windows'
+          ? ['setup', 'portable']
+          : scan.detectedPlatform === 'android'
+          ? ['apk']
+          : ['web-bundle'];
+      const requestedVariant = body.variant as ReleaseVariant | undefined;
+      const finalVariant: ReleaseVariant =
+        requestedVariant && allowedVariants.includes(requestedVariant)
+          ? requestedVariant
+          : scan.detectedVariant;
+
+      const mandatory = body.mandatory === true || body.mandatory === 'true' || body.mandatory === '1';
+      const publishNow =
+        body.publishNow === undefined ||
+        body.publishNow === true ||
+        body.publishNow === 'true' ||
+        body.publishNow === '1';
+      const notes = String(body.notes || '').trim().slice(0, 2000);
+
+      const manifest = loadReleasesManifest();
+      const prevActiveId = manifest.active[scan.detectedPlatform];
+      const prevActive = prevActiveId
+        ? manifest.releases.find((r) => r.id === prevActiveId)
+        : undefined;
+      if (prevActive && compareVersions(finalVersion, prevActive.version) <= 0) {
+        scan.warnings.push(
+          `La versión subida (v${finalVersion}) no es mayor que la activa actual (v${prevActive.version}). Los equipos que ya tengan v${prevActive.version} no se degradarán salvo que actives permitir downgrade.`
+        );
+      }
+
+      ensureReleaseDirs();
+      const releaseId = `rel_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      const ext = path.extname(originalName).toLowerCase();
+      const safeFileName = `${releaseId}_${sanitizeIdentifier(path.basename(originalName, ext)).slice(0, 40)}${ext}`;
+      const finalPath = resolveInside(RELEASES_DIR, safeFileName);
+      try {
+        fs.renameSync(tmpPath, finalPath);
+      } catch {
+        fs.copyFileSync(tmpPath, finalPath);
+        cleanupTmp();
+      }
+
+      const record: SystemReleaseRecord = {
+        id: releaseId,
+        platform: scan.detectedPlatform,
+        variant: finalVariant,
+        version: finalVersion,
+        versionCode: finalVersionCode,
+        fileName: safeFileName,
+        originalName,
+        sizeBytes: file.size,
+        sha256,
+        notes,
+        mandatory,
+        status: 'draft',
+        uploadedBy: req.auth?.username || req.auth?.email || 'Creador',
+        uploadedAt: new Date().toISOString(),
+        publishedAt: null,
+        downloadCount: 0,
+        scan,
+      };
+
+      manifest.releases.unshift(record);
+      if (publishNow) {
+        activateReleaseRecord(manifest, record);
+      }
+      saveReleasesManifest(manifest);
+
+      const audit = appendAudit(
+        'master',
+        record.uploadedBy,
+        publishNow ? 'ACTUALIZACION_PUBLICADA' : 'ACTUALIZACION_SUBIDA',
+        `${record.platform.toUpperCase()} v${record.version} (${originalName}, ${(file.size / (1024 * 1024)).toFixed(1)} MB) · SHA-256 ${sha256.slice(0, 12)}`
+      );
+      broadcastToCompany('master', 'actualizar_auditoria', audit);
+
+      if (publishNow) {
+        const latestPayload = buildPublicLatestPayload();
+        broadcastToAll('sistema_actualizacion_disponible', {
+          ...latestPayload,
+          triggeredPlatform: record.platform,
+          triggeredRelease: toPublicRelease(record),
+        });
+      }
+
+      const activeWeb = getActiveWebDistDir();
+      res.status(201).json({
+        release: record,
+        manifest,
+        activeWebVersion: activeWeb.version,
+        activeWebReleaseId: activeWeb.releaseId,
+        notifiedClients: publishNow ? wss.clients.size : 0,
+      });
+    } catch (err) {
+      cleanupTmp();
+      res.status(400).json({ error: (err as Error).message || 'El archivo no pasó el escaneo automático.' });
+    }
+  }
+);
+
+app.post('/api/updates/:id/activate', requireCkriecsSuperAdmin, (req: AuthedRequest, res) => {
+  const id = String(req.params.id || '');
+  if (!RELEASE_ID_REGEX.test(id)) {
+    res.status(400).json({ error: 'Identificador de versión inválido.' });
+    return;
+  }
+  const manifest = loadReleasesManifest();
+  const target = manifest.releases.find((r) => r.id === id);
+  if (!target) {
+    res.status(404).json({ error: 'Versión no encontrada.' });
+    return;
+  }
+  try {
+    activateReleaseRecord(manifest, target);
+    saveReleasesManifest(manifest);
+    const audit = appendAudit(
+      'master',
+      req.auth?.username || 'Creador',
+      'ACTUALIZACION_ACTIVADA',
+      `${target.platform.toUpperCase()} v${target.version} activada como versión vigente`
+    );
+    broadcastToCompany('master', 'actualizar_auditoria', audit);
+    const latestPayload = buildPublicLatestPayload();
+    broadcastToAll('sistema_actualizacion_disponible', {
+      ...latestPayload,
+      triggeredPlatform: target.platform,
+      triggeredRelease: toPublicRelease(target),
+    });
+    const activeWeb = getActiveWebDistDir();
+    res.json({
+      ok: true,
+      release: target,
+      manifest,
+      activeWebVersion: activeWeb.version,
+      activeWebReleaseId: activeWeb.releaseId,
+      notifiedClients: wss.clients.size,
+    });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message || 'No se pudo activar la versión.' });
+  }
+});
+
+app.post('/api/updates/:id/rescan', requireCkriecsSuperAdmin, async (req, res) => {
+  const id = String(req.params.id || '');
+  if (!RELEASE_ID_REGEX.test(id)) {
+    res.status(400).json({ error: 'Identificador de versión inválido.' });
+    return;
+  }
+  const manifest = loadReleasesManifest();
+  const target = manifest.releases.find((r) => r.id === id);
+  if (!target) {
+    res.status(404).json({ error: 'Versión no encontrada.' });
+    return;
+  }
+  try {
+    const diskPath = resolveInside(RELEASES_DIR, path.basename(target.fileName));
+    if (!fs.existsSync(diskPath)) {
+      res.status(404).json({ error: 'El archivo ya no existe en disco.' });
+      return;
+    }
+    const freshHash = await computeFileSha256(diskPath);
+    const integrityOk = freshHash === target.sha256;
+    const scan = scanReleasePackage(diskPath, target.originalName);
+    scan.checks.unshift({
+      label: 'Integridad SHA-256',
+      ok: integrityOk,
+      detail: integrityOk
+        ? `Coincide (${freshHash.slice(0, 16)}…)`
+        : '¡El archivo cambió en disco respecto al hash original!',
+    });
+    if (!integrityOk) {
+      scan.valid = false;
+      scan.warnings.unshift('Alerta: el hash SHA-256 en disco no coincide con el registrado al subir.');
+    }
+    target.scan = scan;
+    saveReleasesManifest(manifest);
+    res.json({ ok: integrityOk, integrityOk, release: target, manifest });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message || 'Error al re-escanear el paquete.' });
+  }
+});
+
+app.patch('/api/updates/:id', requireCkriecsSuperAdmin, (req, res) => {
+  const id = String(req.params.id || '');
+  if (!RELEASE_ID_REGEX.test(id)) {
+    res.status(400).json({ error: 'Identificador de versión inválido.' });
+    return;
+  }
+  const manifest = loadReleasesManifest();
+  const target = manifest.releases.find((r) => r.id === id);
+  if (!target) {
+    res.status(404).json({ error: 'Versión no encontrada.' });
+    return;
+  }
+  const body = (req.body || {}) as { notes?: string; mandatory?: boolean; version?: string };
+  if (typeof body.notes === 'string') target.notes = body.notes.trim().slice(0, 2000);
+  if (typeof body.mandatory === 'boolean') target.mandatory = body.mandatory;
+  if (typeof body.version === 'string' && normalizeVersion(body.version)) {
+    target.version = normalizeVersion(body.version);
+    target.versionCode = versionToCode(target.version);
+  }
+  saveReleasesManifest(manifest);
+  res.json({ ok: true, release: target, manifest });
+});
+
+app.delete('/api/updates/:id', requireCkriecsSuperAdmin, (req: AuthedRequest, res) => {
+  const id = String(req.params.id || '');
+  if (!RELEASE_ID_REGEX.test(id)) {
+    res.status(400).json({ error: 'Identificador de versión inválido.' });
+    return;
+  }
+  const manifest = loadReleasesManifest();
+  const idx = manifest.releases.findIndex((r) => r.id === id);
+  if (idx === -1) {
+    res.status(404).json({ error: 'Versión no encontrada.' });
+    return;
+  }
+  const [removed] = manifest.releases.splice(idx, 1);
+  if (manifest.active[removed.platform] === removed.id) {
+    manifest.active[removed.platform] = null;
+    if (removed.platform === 'web') invalidateStaticDistCache();
+  }
+  try {
+    const diskPath = resolveInside(RELEASES_DIR, path.basename(removed.fileName));
+    if (fs.existsSync(diskPath)) fs.unlinkSync(diskPath);
+  } catch {
+    // Ignore file removal error
+  }
+  if (removed.platform === 'web') {
+    try {
+      const webDir = resolveInside(WEB_RELEASES_DIR, sanitizeIdentifier(removed.id));
+      if (fs.existsSync(webDir)) fs.rmSync(webDir, { recursive: true, force: true });
+    } catch {
+      // Ignore web dir cleanup error
+    }
+  }
+  saveReleasesManifest(manifest);
+  const audit = appendAudit(
+    'master',
+    req.auth?.username || 'Creador',
+    'ACTUALIZACION_ELIMINADA',
+    `${removed.platform.toUpperCase()} v${removed.version} (${removed.originalName})`
+  );
+  broadcastToCompany('master', 'actualizar_auditoria', audit);
+  const activeWeb = getActiveWebDistDir();
+  res.json({
+    ok: true,
+    manifest,
+    activeWebVersion: activeWeb.version,
+    activeWebReleaseId: activeWeb.releaseId,
+  });
+});
+
+app.post('/api/updates/web/rollback-base', requireCkriecsSuperAdmin, (req: AuthedRequest, res) => {
+  const manifest = loadReleasesManifest();
+  manifest.active.web = null;
+  for (const r of manifest.releases) {
+    if (r.platform === 'web' && r.status === 'active') {
+      r.status = 'archived';
+    }
+  }
+  saveReleasesManifest(manifest);
+  invalidateStaticDistCache();
+  const audit = appendAudit(
+    'master',
+    req.auth?.username || 'Creador',
+    'WEB_RESTAURADA_BASE',
+    `Interfaz web restaurada a la versión base v${getAppPackageVersion()}`
+  );
+  broadcastToCompany('master', 'actualizar_auditoria', audit);
+  broadcastToAll('sistema_actualizacion_disponible', {
+    ...buildPublicLatestPayload(),
+    triggeredPlatform: 'web',
+    triggeredRelease: null,
+  });
+  res.json({
+    ok: true,
+    manifest,
+    activeWebVersion: null,
+    activeWebReleaseId: null,
+  });
+});
+
+app.patch('/api/updates/settings', requireCkriecsSuperAdmin, (req, res) => {
+  const body = (req.body || {}) as Partial<{
+    autoCheckIntervalMinutes: number;
+    autoApplyDesktop: boolean;
+    autoPromptAndroid: boolean;
+    autoReloadWeb: boolean;
+    allowDowngrade: boolean;
+  }>;
+  const manifest = loadReleasesManifest();
+  if (body.autoCheckIntervalMinutes !== undefined) {
+    const mins = Math.round(Number(body.autoCheckIntervalMinutes));
+    if (Number.isFinite(mins) && mins >= 1 && mins <= 1440) {
+      manifest.settings.autoCheckIntervalMinutes = mins;
+    }
+  }
+  if (typeof body.autoApplyDesktop === 'boolean') manifest.settings.autoApplyDesktop = body.autoApplyDesktop;
+  if (typeof body.autoPromptAndroid === 'boolean') manifest.settings.autoPromptAndroid = body.autoPromptAndroid;
+  if (typeof body.autoReloadWeb === 'boolean') manifest.settings.autoReloadWeb = body.autoReloadWeb;
+  if (typeof body.allowDowngrade === 'boolean') manifest.settings.allowDowngrade = body.allowDowngrade;
+  saveReleasesManifest(manifest);
+  broadcastToAll('sistema_actualizacion_disponible', buildPublicLatestPayload());
+  res.json({ ok: true, settings: manifest.settings, manifest });
+});
+
+app.get('/api/updates/download/:id', (req, res) => {
+  try {
+    const id = String(req.params.id || '');
+    if (!RELEASE_ID_REGEX.test(id)) {
+      res.status(400).json({ error: 'Identificador de descarga inválido.' });
+      return;
+    }
+    const manifest = loadReleasesManifest();
+    const rec = manifest.releases.find((r) => r.id === id);
+    if (!rec) {
+      res.status(404).json({ error: 'Actualización no encontrada.' });
+      return;
+    }
+    if (rec.status === 'draft') {
+      const auth = verifyToken(extractBearerToken(req));
+      const isCreator = Boolean(
+        auth &&
+          auth.type === 'user' &&
+          auth.companyId === 'master' &&
+          auth.role === 'creador' &&
+          isCreatorEmail(auth.email)
+      );
+      if (!isCreator) {
+        res.status(403).json({ error: 'Esta versión aún es un borrador.' });
+        return;
+      }
+    }
+    const diskPath = resolveInside(RELEASES_DIR, path.basename(rec.fileName));
+    if (!fs.existsSync(diskPath)) {
+      res.status(404).json({ error: 'Archivo de actualización no disponible en disco.' });
+      return;
+    }
+    const stat = fs.statSync(diskPath);
+    const ext = path.extname(rec.originalName).toLowerCase();
+    const safeDownloadName = sanitizeIdentifier(rec.originalName) || `CISTek-ERP-${rec.version}${ext}`;
+    const mime =
+      ext === '.apk'
+        ? 'application/vnd.android.package-archive'
+        : ext === '.exe'
+        ? 'application/vnd.microsoft.portable-executable'
+        : 'application/zip';
+
+    rec.downloadCount = (rec.downloadCount || 0) + 1;
+    try {
+      saveReleasesManifest(manifest);
+    } catch {
+      // Non-fatal download counter failure
+    }
+
+    res.setHeader('Content-Type', mime);
+    res.setHeader('Content-Length', String(stat.size));
+    res.setHeader('Content-Disposition', `attachment; filename="${safeDownloadName}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Cistek-Sha256', rec.sha256);
+    res.setHeader('Cache-Control', 'no-store');
+    const stream = fs.createReadStream(diskPath);
+    stream.on('error', () => {
+      if (!res.headersSent) res.status(500).end();
+      else res.end();
+    });
+    res.on('close', () => {
+      if (!stream.destroyed) stream.destroy();
+    });
+    stream.pipe(res);
+  } catch {
+    res.status(400).json({ error: 'Solicitud de descarga inválida.' });
+  }
+});
+
 // HELPDESK
 app.post('/api/helpdesk', requireUserAuth, (req: AuthedRequest, res) => {
   const companyId = req.auth!.companyId;
@@ -4541,14 +5152,33 @@ async function start() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(BASE_DIR, 'dist');
     app.use('/api', (_req, res) => {
       res.status(404).json({ error: 'Ruta API no encontrada' });
     });
-    app.use(express.static(distDir));
+    const getStaticHandler = () => {
+      const { dir } = getActiveWebDistDir();
+      if (!cachedStaticDist || cachedStaticDist.dir !== dir) {
+        cachedStaticDist = {
+          dir,
+          handler: express.static(dir, {
+            setHeaders: (res, filePath) => {
+              if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) {
+                res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+              }
+            },
+          }),
+        };
+      }
+      return cachedStaticDist;
+    };
+    app.use((req, res, next) => {
+      getStaticHandler().handler(req, res, next);
+    });
     app.get('*', (_req, res) => {
-      const indexPath = path.join(distDir, 'index.html');
+      const { dir } = getStaticHandler();
+      const indexPath = path.join(dir, 'index.html');
       if (fs.existsSync(indexPath)) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.sendFile(indexPath);
       } else {
         res.status(503).send('Aplicación no compilada. Ejecuta npm run build.');
@@ -4559,8 +5189,69 @@ async function start() {
   const PORT = Number(process.env.PORT || 3000);
   const useDualStack = process.env.CISTEK_DUAL_STACK === '1';
 
+  const startLanDiscoveryResponder = (httpPort: number) => {
+    if (
+      process.env.CISTEK_DISABLE_DISCOVERY === '1' ||
+      process.env.K_SERVICE ||
+      process.env.RENDER ||
+      process.env.RAILWAY_ENVIRONMENT
+    ) {
+      return;
+    }
+    try {
+      const DISCOVERY_PORT = 41234;
+      const udp = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+      udp.on('error', () => {
+        try {
+          udp.close();
+        } catch {
+          // Ignore close error
+        }
+      });
+      udp.on('message', (msg, rinfo) => {
+        if (msg.length > 64) return;
+        if (msg.toString('utf8').trim() !== 'CISTEK_ERP_DISCOVER') return;
+        try {
+          const nets = os.networkInterfaces();
+          const lanUrls: string[] = [];
+          for (const name of Object.keys(nets)) {
+            for (const net of nets[name] || []) {
+              if (net.family === 'IPv4' && !net.internal && !net.address.startsWith('169.254.')) {
+                lanUrls.push(`http://${net.address}:${httpPort}`);
+              }
+            }
+          }
+          const reply = Buffer.from(
+            JSON.stringify({
+              app: 'cistek-erp',
+              port: httpPort,
+              host: os.hostname().slice(0, 64),
+              version: getAppPackageVersion(),
+              lanUrls: lanUrls.slice(0, 6),
+            }),
+            'utf8'
+          );
+          udp.send(reply, 0, reply.length, rinfo.port, rinfo.address);
+        } catch {
+          // Ignore transient UDP send error
+        }
+      });
+      udp.bind(DISCOVERY_PORT, '0.0.0.0', () => {
+        try {
+          udp.setBroadcast(true);
+          udp.unref();
+        } catch {
+          // Ignore
+        }
+      });
+    } catch {
+      // LAN discovery is optional; never block HTTP server
+    }
+  };
+
   const onListening = () => {
     console.log(`CISTek ERP servidor escuchando en http://0.0.0.0:${PORT}`);
+    startLanDiscoveryResponder(PORT);
   };
 
   if (useDualStack) {
